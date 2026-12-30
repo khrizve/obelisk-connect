@@ -17,9 +17,62 @@ ApplicationWindow {
     color: Theme.voidColor
 
     property bool navOpen: false
+    property bool screenFullscreen: false
+    property int preFullscreenVisibility: Window.Windowed
     // "pairing" | "screen" | "calling" | "notifications" | "files"
     property string activeChamber: "pairing"
     property var openTabs: []
+
+    function enterScreenFullscreen() {
+        if (window.activeChamber !== "screen")
+            window.activeChamber = "screen";
+        window.navOpen = false;
+        window.preFullscreenVisibility = (window.visibility === Window.Maximized)
+                                         ? Window.Maximized
+                                         : Window.Windowed;
+        window.screenFullscreen = true;
+        window.showFullScreen();
+    }
+
+    function exitScreenFullscreen() {
+        if (!window.screenFullscreen && window.visibility !== Window.FullScreen)
+            return;
+        window.screenFullscreen = false;
+        if (window.preFullscreenVisibility === Window.Maximized) {
+            window.showMaximized();
+        } else {
+            window.showNormal();
+        }
+    }
+
+    function toggleScreenFullscreen() {
+        if (window.screenFullscreen)
+            window.exitScreenFullscreen();
+        else
+            window.enterScreenFullscreen();
+    }
+
+    onActiveChamberChanged: {
+        if (window.activeChamber !== "screen" && window.screenFullscreen)
+            window.exitScreenFullscreen();
+    }
+
+    onVisibilityChanged: function(vis) {
+        if (window.screenFullscreen && vis !== Window.FullScreen)
+            window.screenFullscreen = false;
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: window.screenFullscreen
+        onActivated: window.exitScreenFullscreen()
+    }
+
+    Shortcut {
+        sequence: "F11"
+        enabled: window.activeChamber === "screen"
+        onActivated: window.toggleScreenFullscreen()
+    }
 
     function chamberMeta(id) {
         switch (id) {
@@ -74,7 +127,8 @@ ApplicationWindow {
     }
 
     header: Rectangle {
-        height: 56
+        visible: !window.screenFullscreen
+        height: visible ? 56 : 0
         color: Theme.abyss
         border.width: 0
 
@@ -158,7 +212,7 @@ ApplicationWindow {
                 // --- Shared multi-tab strip -----------------------------
                 Rectangle {
                     id: tabStrip
-                    visible: window.openTabs.length > 0
+                    visible: !window.screenFullscreen && window.openTabs.length > 0
                     width: parent.width
                     height: visible ? 58 : 0
                     color: Theme.abyss
@@ -340,6 +394,9 @@ ApplicationWindow {
                         width: parent.width
                         height: parent.height
                         visible: window.activeChamber === "screen"
+                        fullscreenMode: window.screenFullscreen
+                        onToggleFullscreenRequested: window.toggleScreenFullscreen()
+                        onExitFullscreenRequested: window.exitScreenFullscreen()
                     }
 
                     CallingTab {
@@ -371,7 +428,7 @@ ApplicationWindow {
             // --- Nav panel ("Chambers") ---------------------------------
             Rectangle {
                 id: navPanel
-                width: window.navOpen ? 250 : 0
+                width: (!window.screenFullscreen && window.navOpen) ? 250 : 0
                 height: parent.height
                 color: Theme.abyss
                 clip: true
