@@ -47,10 +47,8 @@
                 android:paddingVertical="8dp">
 
                 <FrameLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:clipChildren="false"
-                    android:clipToPadding="false">
+                    android:layout_width="32dp"
+                    android:layout_height="26dp">
 
                     <ImageView
                         android:id="@+id/navLinkIcon"
@@ -66,8 +64,6 @@
                         android:layout_height="8dp"
                         android:layout_gravity="top|end"
                         android:background="@drawable/bg_badge_success"
-                        android:translationX="4dp"
-                        android:translationY="-2dp"
                         android:visibility="gone" />
                 </FrameLayout>
 
@@ -99,10 +95,8 @@
                 android:paddingVertical="8dp">
 
                 <FrameLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:clipChildren="false"
-                    android:clipToPadding="false">
+                    android:layout_width="32dp"
+                    android:layout_height="26dp">
 
                     <ImageView
                         android:id="@+id/navShareIcon"
@@ -118,8 +112,6 @@
                         android:layout_height="8dp"
                         android:layout_gravity="top|end"
                         android:background="@drawable/bg_badge_gold"
-                        android:translationX="4dp"
-                        android:translationY="-2dp"
                         android:visibility="gone" />
                 </FrameLayout>
 
@@ -151,10 +143,8 @@
                 android:paddingVertical="8dp">
 
                 <FrameLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:clipChildren="false"
-                    android:clipToPadding="false">
+                    android:layout_width="32dp"
+                    android:layout_height="26dp">
 
                     <ImageView
                         android:id="@+id/navWhispersIcon"
@@ -193,10 +183,8 @@
                 android:paddingVertical="8dp">
 
                 <FrameLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:clipChildren="false"
-                    android:clipToPadding="false">
+                    android:layout_width="32dp"
+                    android:layout_height="26dp">
 
                     <ImageView
                         android:id="@+id/navRitesIcon"
@@ -212,8 +200,6 @@
                         android:layout_height="8dp"
                         android:layout_gravity="top|end"
                         android:background="@drawable/bg_badge_blood"
-                        android:translationX="4dp"
-                        android:translationY="-2dp"
                         android:visibility="gone" />
                 </FrameLayout>
 
