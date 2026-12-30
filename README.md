@@ -1,8 +1,8 @@
 # Obelisk
 
-A private, zero-cloud phone companion system operating exclusively over your local Wi-Fi network. 
+A private, zero-cloud phone companion system operating exclusively over your local network (home Wi-Fi, 5 GHz phone/laptop hotspot, or USB tethering — no internet required).
 
-Obelisk connects your Android phone directly to your desktop PC via a local WebSocket connection (`ws://<pc-ip>:53211`). No cloud relays, no external servers, no tracking, and no user accounts are required.
+Obelisk connects your Android phone directly to your desktop PC via WebSocket (`:53211`), raw TCP (`:53212`), and authenticated UDP discovery (`:53213`). No cloud relays, no external servers, no tracking, and no user accounts are required.
 
 ---
 
@@ -11,20 +11,21 @@ Obelisk connects your Android phone directly to your desktop PC via a local WebS
 The project is split into two complementary halves:
 
 ### 1. [Desktop Client](desktop/obelisk/) (`desktop/obelisk/`)
-Built with **Qt 6 / C++ / QML** and CMake:
-- **Pairing Sigil**: Hosts the local WebSocket server on port `53211` and displays a dynamic QR code that rotates every 20 seconds with a fresh authentication token.
-- **Screen Chamber**: Live low-latency view of your phone screen streamed as adaptive JPEG frames (~9 fps) with dynamic orientation resizing.
-- **Calling Chamber**: Live caller status (ringing, off-hook, idle) with phone contact name resolution and deduplicated call history.
-- **Notifications Chamber**: Real-time notification feed with badge counters, app icon integration, and system tray popups.
-- **File Manager Chamber**: Browse device storage with an adaptive masonry layout, view in-place image and text previews, and download files via non-blocking chunked streams.
+Built with **Qt 6 / C++ / QML** and CMake (multi-tab chambers that can stay open side by side):
+- **Pairing Sigil**: Hosts the local WebSocket server (`:53211`), raw TCP stream server (`:53212`), and authenticated UDP discovery responder (`:53213`). Rotates a QR pairing token every 20 seconds, remembers a trusted device for 1-tap rebind, and auto-refreshes the local IP every 3 seconds (preferring USB tether / Wi-Fi / Ethernet over VPN/virtual interfaces).
+- **Screen Chamber**: Hardware-accelerated **H.264 60 fps** screen mirroring decoded via FFmpeg (`libavcodec` + `libswscale`, with automatic JPEG fallback if FFmpeg isn't built in). Includes **Auto / HD / Low** quality selector, file-transfer auto-throttle, **Switch Source** without reconnecting, live FPS readout, and edge-to-edge **Fullscreen** (`F11`, `Esc`, double-click) with an auto-hiding floating HUD.
+- **Calling Chamber**: Live caller status (ringing, off-hook, idle) with contact name resolution and deduplicated call history.
+- **Notifications Chamber**: Real-time notification feed with badge counters and native desktop popups (Linux D-Bus with missing-backend prompt + system tray fallback on Windows/macOS).
+- **File Manager Chamber**: Browse device storage with a true masonry layout, thumbnails, image/text previews, and **zero-RAM direct raw TCP** file transfers both ways with live throughput (`MB/s`), multi-file batch progress, and floating transfer toast cards.
+- **Clipboard Chamber**: Two-way clipboard sync with the phone.
 
-### 2. [Android Companion](android/Obelisk/) (`android/Obelisk/`)
-Built with **Kotlin**, Android SDK 35 (minSdk 26), and Gradle:
-- **Sigil Scanner**: Uses CameraX and ML Kit to scan the desktop pairing QR code and initiate the direct WebSocket connection.
-- **Screen Streamer**: Uses Android `MediaProjection` to capture frames, dynamically adapt to orientation changes, and stream compressed JPEGs.
-- **Notification Relay**: Uses `NotificationListenerService` with a customizable per-app allowlist so only desired apps forward notifications.
-- **Call State Monitor**: Merges redundant phone state broadcasts and resolves contacts from the system address book.
-- **Chunked File Server**: Backpressure-aware chunked file transfer that prevents OOMs when transferring large files.
+### 2. [Android Companion](android/obelisk/) (`android/obelisk/`)
+Built with **Kotlin**, Android SDK 35 (`minSdk 26`), and Gradle, organized into a 4-tab bottom pill nav (**Link · Share · Whispers · Rites**):
+- **Link (Arcane Seal)**: Interactive hold-to-sever Arcane Seal, CameraX + ML Kit QR scanner, and 1-tap rebind powered by `SHA-256(pairKey)` UDP discovery (`LanDiscovery`).
+- **Share**: Two-way file sender/receiver over direct raw TCP (`256 KB–1 MB` streaming with kernel TCP auto-tuning and throttled async notifications), multi-file batch progress with live speed, recent transfer history, and clipboard beaming.
+- **Whispers**: Per-app allowlist controlling which phone notifications forward to the PC.
+- **Rites**: Live permission dashboard for Camera, Phone/Contacts, Notifications, Notification Access, and All-Files Access.
+- **Screen Streamer**: On-demand `MediaProjection` consent (only when mirroring starts) feeding a zero-copy `MediaCodec` H.264 input `Surface` (with automatic JPEG fallback), live rotation/resolution reconfiguration, adaptive bitrate (`Auto / HD / Low`), and dynamic throttle during active file transfers.
 
 ---
 
@@ -33,15 +34,15 @@ Built with **Kotlin**, Android SDK 35 (minSdk 26), and Gradle:
 ```text
 obelisk/
 ├── android/
-│   └── Obelisk/               # Android companion app (Kotlin, Gradle)
-│       ├── app/               # Application sources, manifests, and layouts
+│   └── obelisk/               # Android companion app (Kotlin, Gradle)
+│       ├── app/               # Application sources, manifest, and resources
 │       ├── gradle/            # Gradle wrapper
 │       └── build.gradle.kts   # Android build script
 ├── desktop/
-│   └── obelisk/               # Desktop client (Qt6, C++, QML, CMake)
-│       ├── assets/            # Fonts and bundled assets
-│       ├── qml/               # QML UI views and components
-│       ├── src/               # C++ backend services and models
+│   └── obelisk/               # Desktop client (Qt 6, C++, QML, CMake)
+│       ├── assets/            # Optional bundled fonts
+│       ├── qml/               # QML UI views and chambers
+│       ├── src/               # C++ backend, H.264 decoder, TCP/WS server
 │       └── CMakeLists.txt     # CMake build configuration
 ├── .gitignore                 # Root Git ignore rules
 └── README.md                  # Project documentation
@@ -54,13 +55,16 @@ obelisk/
 ### Prerequisites
 
 - **Desktop**:
-  - Qt 6.4+ (Core, Gui, Widgets, Qml, Quick, QuickControls2, WebSockets, Network)
-  - CMake 3.21+
-  - `libqrencode` (`sudo apt-get install libqrencode-dev` on Debian/Ubuntu)
-  - C++17 compiler
+  - Qt 6.4+ (`Core`, `Gui`, `Widgets`, `Qml`, `Quick`, `QuickControls2`, `WebSockets`, `Network`, optional `DBus` on Linux)
+  - CMake 3.21+ and a C++17 compiler
+  - `libqrencode` (`sudo apt install libqrencode-dev` / `brew install qrencode` / `vcpkg install libqrencode`)
+  - **Optional — FFmpeg (for H.264 60 fps mirroring; falls back to JPEG if omitted):**
+    - Debian/Ubuntu: `sudo apt install libavcodec-dev libswscale-dev libavutil-dev pkg-config`
+    - macOS: `brew install ffmpeg`
+    - Windows: `vcpkg install ffmpeg`
 - **Android**:
-  - Android Studio Ladybug / Meerkat or Gradle with Android SDK (API 35, minSdk 26)
-  - Java 17+
+  - Android Studio or Gradle with Android SDK (API 35, `minSdk 26`)
+  - Java 17+ (JDK 21 supported)
 
 ### Building the Desktop Client
 
@@ -73,26 +77,24 @@ cmake --build build -j$(nproc)
 
 ### Building the Android Companion
 
-1. Open `android/Obelisk` in Android Studio.
-2. Allow Gradle to sync dependencies.
-3. Build and install on your device:
+1. Open `android/obelisk` in Android Studio, allow Gradle to sync, and run on your device.
+2. Or build from CLI:
    ```bash
-   cd android/Obelisk
-   ./gradlew installDebug
+   cd android/obelisk
+   ./gradlew :app:assembleDebug
    ```
 
 ---
 
-## Pairing & Usage
+## Pairing & Offline Travel
 
-1. Launch **Obelisk** on your desktop. A rotating QR sigil will appear.
-2. Launch **Obelisk** on your phone.
-3. Tap **Scan the Sigil**, point the camera at your desktop screen, and approve the one-time screen capture prompt.
-4. The status indicator will turn green once authenticated.
+1. Launch **Obelisk** on your desktop — a rotating QR sigil appears.
+2. Launch **Obelisk** on your phone, tap **Scan the Sigil**, and scan the QR code.
+3. Once paired, subsequent connections use **1-tap Rebind** (UDP auto-discovery locates the PC automatically on home Wi-Fi, a **5 GHz** phone/laptop hotspot, or **USB Tethering** — no internet needed).
+4. Screen-capture permission is requested **on demand** only when you press **Start Mirroring** (and **⇄ Switch Source** lets you swap between a single app and the entire screen without disconnecting).
 
 ---
 
 ## License
 
 This project is licensed under the **GNU General Public License v3.0** (GPLv3). See the [LICENSE](LICENSE) file for the full license text.
-

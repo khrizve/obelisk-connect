@@ -45,11 +45,6 @@
             android:theme="@style/Theme.Obelisk" />
 
         <activity
-            android:name=".notif.NotificationAppFilterActivity"
-            android:exported="false"
-            android:theme="@style/Theme.Obelisk" />
-
-        <activity
             android:name=".capture.ScreenConsentActivity"
             android:excludeFromRecents="true"
             android:exported="false"
