@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Obelisk
+GenericName=Phone Companion
+Comment=Private, zero-cloud Android companion over your local network
+Exec=/usr/bin/obelisk
+Icon=obelisk
+Terminal=false
+Categories=Utility;Network;
+Keywords=phone;android;mirror;transfer;clipboard;notifications;
+StartupWMClass=obelisk

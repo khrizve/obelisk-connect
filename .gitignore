@@ -4,6 +4,7 @@
 build/
 build-*/
 cmake-build-*/
+dist/
 CMakeLists.txt.user*
 *.pro.user*
 .qtcreator/
