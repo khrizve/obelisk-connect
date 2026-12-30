@@ -39,6 +39,10 @@ int main(int argc, char *argv[])
     DesktopNotifier desktopNotifier;
 
     QQmlApplicationEngine engine;
+    // Ensure the embedded QML module (qrc:/Obelisk/qmldir, including the Theme
+    // singleton) resolves even when the binary is installed standalone (e.g.
+    // /usr/bin/obelisk or obelisk.exe) without a sibling Obelisk/ directory.
+    engine.addImportPath(QStringLiteral("qrc:/"));
 
     // The provider is owned by the engine after addImageProvider(), so we
     // keep a raw pointer only to wire the signal below.
