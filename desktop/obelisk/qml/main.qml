@@ -328,6 +328,9 @@ ApplicationWindow {
                     QrPanel {
                         anchors.fill: parent
                         visible: window.activeChamber === "pairing"
+                        onChamberRequested: function(chamberId) {
+                            window.openChamber(chamberId);
+                        }
                     }
 
                     ScreenTab {

@@ -75,6 +75,8 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         }
 
         if (wsUrl != null && token != null) {
+            val host = wsUrl.removePrefix("ws://").removeSuffix("/ws")
+            ObeliskState.setHost(host.ifBlank { null })
             ObeliskState.setStatus(LinkStatus.CONNECTING)
             ObeliskSocket.connect(wsUrl, token, device)
         }
@@ -96,6 +98,8 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     private fun stopEverything() {
         screenCapture.release()
         ObeliskSocket.disconnect()
+        ObeliskState.setConnectedSince(null)
+        ObeliskState.setHost(null)
         ObeliskState.setStatus(LinkStatus.DISCONNECTED)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -104,6 +108,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     // ---- ObeliskSocket.Listener ----
 
     override fun onAuthOk() {
+        ObeliskState.setConnectedSince(System.currentTimeMillis())
         ObeliskState.setStatus(LinkStatus.CONNECTED)
         // A previous attempt's failure message (e.g. an earlier scan whose
         // token happened to rotate out right as it arrived) must not keep
@@ -138,6 +143,8 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     }
 
     override fun onClosed() {
+        ObeliskState.setConnectedSince(null)
+        ObeliskState.setHost(null)
         ObeliskState.setStatus(LinkStatus.DISCONNECTED)
         screenCapture.stop()
     }

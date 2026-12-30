@@ -28,6 +28,7 @@ class TowerServer : public QObject
     // etc. from QML; QML_UNCREATABLE blocks `TowerServer {}` in QML itself.
 
     Q_PROPERTY(QString qrPayload READ qrPayload NOTIFY qrPayloadChanged)
+    Q_PROPERTY(QString localIp READ localIp NOTIFY qrPayloadChanged)
     Q_PROPERTY(Status status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceNameChanged)
     Q_PROPERTY(bool isBound READ isBound NOTIFY statusChanged)
@@ -40,6 +41,7 @@ public:
     ~TowerServer() override;
 
     QString qrPayload() const { return m_qrPayload; }
+    QString localIp() const { return m_localIp; }
     Status status() const { return m_status; }
     QString deviceName() const { return m_deviceName; }
     bool isBound() const { return m_activeSocket != nullptr; }

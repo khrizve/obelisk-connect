@@ -10,6 +10,13 @@
     <string name="status_sub_disconnected">Scan the rotating sigil on your desktop to link over local Wi-Fi.</string>
     <string name="status_sub_connecting">Authenticating with the far obelisk…</string>
     <string name="status_sub_connected">Direct local link active — no cloud relay.</string>
+    <string name="status_hint_unbound">Tap the seal to scan a sigil</string>
+    <string name="status_hint_connecting">Authenticating over local Wi-Fi…</string>
+    <string name="status_hint_bound">Hold the seal to sever the link</string>
+    <string name="status_hint_severing">Keep holding to sever…</string>
+    <string name="hold_to_sever">Hold to Sever the Link</string>
+    <string name="cancel_link">Cancel</string>
+    <string name="sigil_accepted">Sigil accepted!</string>
     <string name="nav_link">Link</string>
     <string name="nav_whispers">Whispers</string>
     <string name="nav_rites">Rites</string>

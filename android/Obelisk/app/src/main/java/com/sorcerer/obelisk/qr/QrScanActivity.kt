@@ -3,8 +3,9 @@ package com.sorcerer.obelisk.qr
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
-import android.widget.FrameLayout
+import android.view.HapticFeedbackConstants
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.*
@@ -28,6 +29,7 @@ class QrScanActivity : AppCompatActivity() {
     }
 
     private lateinit var previewView: PreviewView
+    private lateinit var scanOverlay: ScanOverlayView
     private lateinit var hintText: TextView
     private lateinit var cameraExecutor: ExecutorService
     private var handled = false
@@ -36,6 +38,7 @@ class QrScanActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_qr_scan)
         previewView = findViewById(R.id.previewView)
+        scanOverlay = findViewById(R.id.scanOverlay)
         hintText = findViewById(R.id.hintText)
         cameraExecutor = Executors.newSingleThreadExecutor()
 
@@ -118,9 +121,24 @@ class QrScanActivity : AppCompatActivity() {
         if (!json.has("ip") || !json.has("port") || !json.has("token")) return
 
         handled = true
-        val result = Intent().putExtra(EXTRA_RESULT_JSON, raw)
-        setResult(RESULT_OK, result)
-        finish()
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            val haptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+            previewView.performHapticFeedback(haptic)
+            hintText.text = getString(R.string.sigil_accepted)
+            hintText.setTextColor(ContextCompat.getColor(this, R.color.rune_success))
+            val result = Intent().putExtra(EXTRA_RESULT_JSON, raw)
+            scanOverlay.playLockOn {
+                if (!isFinishing && !isDestroyed) {
+                    setResult(RESULT_OK, result)
+                    finish()
+                }
+            }
+        }
     }
 
     override fun onDestroy() {

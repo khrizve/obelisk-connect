@@ -17,7 +17,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="36dp"
+            android:layout_marginTop="20dp"
             android:fontFamily="sans-serif"
             android:letterSpacing="0.02"
             android:shadowColor="#557B5CFA"
@@ -26,60 +26,104 @@
             android:shadowRadius="18"
             android:text="@string/app_name"
             android:textColor="@color/rune_gold_bright"
-            android:textSize="36sp"
+            android:textSize="34sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="4dp"
             android:gravity="center"
             android:text="@string/tagline"
             android:textColor="@color/rune_text_muted"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="italic" />
 
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/statusCard"
+        <com.sorcerer.obelisk.ui.ArcaneSealView
+            android:id="@+id/arcaneSeal"
+            android:layout_width="236dp"
+            android:layout_height="236dp"
+            android:layout_marginTop="16dp"
+            android:contentDescription="@string/scan_sigil" />
+
+        <TextView
+            android:id="@+id/statusText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="36dp"
-            app:cardBackgroundColor="@color/rune_panel"
-            app:cardCornerRadius="16dp"
-            app:cardElevation="6dp"
-            app:strokeColor="@color/rune_panel_border"
-            app:strokeWidth="1dp">
+            android:layout_marginTop="10dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/status_disconnected"
+            android:textAlignment="center"
+            android:textColor="@color/rune_text_primary"
+            android:textSize="20sp"
+            android:textStyle="bold" />
 
-            <LinearLayout
-                android:layout_width="match_parent"
+        <TextView
+            android:id="@+id/statusSubtext"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/status_hint_unbound"
+            android:textAlignment="center"
+            android:textColor="@color/rune_text_muted"
+            android:textSize="12sp"
+            android:textStyle="italic" />
+
+        <LinearLayout
+            android:id="@+id/telemetryRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="center_horizontal"
-                android:orientation="vertical"
-                android:padding="22dp">
+                app:cardBackgroundColor="@color/rune_panel"
+                app:cardCornerRadius="12dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/rune_panel_border"
+                app:strokeWidth="1dp">
 
                 <TextView
-                    android:id="@+id/statusText"
-                    android:layout_width="match_parent"
+                    android:id="@+id/hostChipText"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:text="@string/status_disconnected"
-                    android:textAlignment="center"
+                    android:fontFamily="monospace"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
                     android:textColor="@color/rune_text_primary"
-                    android:textSize="17sp" />
+                    android:textSize="11sp" />
+            </com.google.android.material.card.MaterialCardView>
+
+            <View
+                android:layout_width="8dp"
+                android:layout_height="1dp" />
+
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:cardBackgroundColor="@color/rune_panel"
+                app:cardCornerRadius="12dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/rune_panel_border"
+                app:strokeWidth="1dp">
 
                 <TextView
-                    android:id="@+id/statusSubtext"
-                    android:layout_width="match_parent"
+                    android:id="@+id/uptimeChipText"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:text="@string/status_sub_disconnected"
-                    android:textAlignment="center"
-                    android:textColor="@color/rune_text_muted"
-                    android:textSize="12sp" />
+                    android:fontFamily="monospace"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="00:00"
+                    android:textColor="@color/rune_success"
+                    android:textSize="11sp" />
+            </com.google.android.material.card.MaterialCardView>
 
-            </LinearLayout>
-
-        </com.google.android.material.card.MaterialCardView>
+        </LinearLayout>
 
         <TextView
             android:id="@+id/errorText"
@@ -91,55 +135,108 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/scanButton"
-            style="@style/Widget.MaterialComponents.Button"
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginTop="28dp"
-            android:fontFamily="sans-serif-medium"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/scan_sigil"
-            android:textAllCaps="false"
-            android:textColor="@android:color/white"
-            android:textSize="15sp"
-            app:backgroundTint="@color/btn_primary_tint"
-            app:cornerRadius="14dp"
-            app:elevation="3dp"
-            app:icon="@drawable/ic_qr_code"
-            app:iconGravity="textStart"
-            app:iconPadding="12dp"
-            app:iconTint="@null"
-            app:rippleColor="#40FFFFFF" />
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/disconnectButton"
-            style="@style/Widget.MaterialComponents.Button"
-            android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:layout_marginTop="12dp"
-            android:enabled="false"
-            android:fontFamily="sans-serif-medium"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="@string/disconnect"
-            android:textAllCaps="false"
-            android:textColor="@android:color/white"
-            app:backgroundTint="@color/btn_danger_tint"
-            app:cornerRadius="14dp"
-            app:elevation="2dp"
-            app:icon="@drawable/ic_disconnect"
-            app:iconGravity="textStart"
-            app:iconPadding="12dp"
-            app:iconTint="@null"
-            app:rippleColor="#40FFFFFF" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/scanButton"
+                style="@style/Widget.MaterialComponents.Button"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:fontFamily="sans-serif-medium"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/scan_sigil"
+                android:textAllCaps="false"
+                android:textColor="@android:color/white"
+                android:textSize="15sp"
+                app:backgroundTint="@color/btn_primary_tint"
+                app:cornerRadius="14dp"
+                app:elevation="3dp"
+                app:icon="@drawable/ic_qr_code"
+                app:iconGravity="textStart"
+                app:iconPadding="12dp"
+                app:iconTint="@null"
+                app:rippleColor="#40FFFFFF" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/cancelButton"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:fontFamily="sans-serif-medium"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/cancel_link"
+                android:textAllCaps="false"
+                android:textColor="@color/rune_gold_bright"
+                android:textSize="15sp"
+                android:visibility="gone"
+                app:cornerRadius="14dp"
+                app:rippleColor="#33D4AF37"
+                app:strokeColor="@color/rune_gold"
+                app:strokeWidth="1dp" />
+
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/severHoldCard"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:visibility="gone"
+                app:cardBackgroundColor="@color/rune_blood_soft"
+                app:cardCornerRadius="14dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/rune_blood_border"
+                app:strokeWidth="1dp">
+
+                <FrameLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent">
+
+                    <View
+                        android:id="@+id/severHoldFill"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:background="@color/rune_blood"
+                        android:scaleX="0" />
+
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_disconnect" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:fontFamily="sans-serif-medium"
+                            android:text="@string/hold_to_sever"
+                            android:textColor="@android:color/white"
+                            android:textSize="15sp" />
+                    </LinearLayout>
+
+                </FrameLayout>
+
+            </com.google.android.material.card.MaterialCardView>
+
+        </FrameLayout>
 
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/ritesBannerCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="28dp"
+            android:layout_marginTop="18dp"
             android:clickable="true"
             android:focusable="true"
             android:foreground="?attr/selectableItemBackground"

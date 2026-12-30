@@ -1,6 +1,6 @@
 package com.sorcerer.obelisk.ui
 
-import android.animation.ObjectAnimator
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -8,6 +8,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ import com.sorcerer.obelisk.R
 import com.sorcerer.obelisk.databinding.FragmentLinkBinding
 import com.sorcerer.obelisk.net.ObeliskService
 import com.sorcerer.obelisk.qr.QrScanActivity
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -31,7 +33,8 @@ class LinkFragment : Fragment() {
     private val binding get() = _binding!!
 
     private var pendingConnectPayload: JSONObject? = null
-    private var glowAnimator: ObjectAnimator? = null
+    private var currentStatus: LinkStatus = LinkStatus.DISCONNECTED
+    private var connectedSinceMs: Long? = null
 
     private val qrLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -67,19 +70,66 @@ class LinkFragment : Fragment() {
         return binding.root
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        binding.scanButton.setOnClickListener {
+        binding.severHoldFill.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            v.pivotX = 0f
+        }
+
+        val launchScanner = {
             ObeliskState.setError(null)
             qrLauncher.launch(Intent(requireContext(), QrScanActivity::class.java))
         }
 
-        binding.disconnectButton.setOnClickListener {
+        val severLink = {
             val ctx = requireContext()
             ctx.startService(Intent(ctx, ObeliskService::class.java).apply {
                 action = ObeliskService.ACTION_STOP
             })
+        }
+
+        binding.scanButton.setOnClickListener { launchScanner() }
+        binding.arcaneSeal.onTapToBind = launchScanner
+        binding.arcaneSeal.onSeverTriggered = { severLink() }
+        binding.cancelButton.setOnClickListener { severLink() }
+
+        binding.arcaneSeal.onSeverProgressChanged = { progress ->
+            val b = _binding
+            if (b != null) {
+                b.severHoldFill.pivotX = 0f
+                b.severHoldFill.scaleX = progress
+                if (currentStatus == LinkStatus.CONNECTED) {
+                    b.statusSubtext.text = if (progress > 0.02f) {
+                        getString(R.string.status_hint_severing)
+                    } else {
+                        getString(R.string.status_hint_bound)
+                    }
+                }
+            }
+        }
+
+        binding.severHoldCard.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    binding.arcaneSeal.startExternalSeverHold()
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    v.performClick()
+                    binding.arcaneSeal.cancelExternalSeverHold()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
+                    binding.arcaneSeal.cancelExternalSeverHold()
+                    true
+                }
+                else -> false
+            }
         }
 
         binding.ritesBannerCard.setOnClickListener {
@@ -90,19 +140,20 @@ class LinkFragment : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     ObeliskState.status.collect { status ->
-                        binding.statusText.text = when (status) {
-                            LinkStatus.DISCONNECTED -> getString(R.string.status_disconnected)
-                            LinkStatus.CONNECTING -> getString(R.string.status_connecting)
-                            LinkStatus.CONNECTED -> getString(R.string.status_connected)
-                        }
-                        binding.statusSubtext.text = when (status) {
-                            LinkStatus.DISCONNECTED -> getString(R.string.status_sub_disconnected)
-                            LinkStatus.CONNECTING -> getString(R.string.status_sub_connecting)
-                            LinkStatus.CONNECTED -> getString(R.string.status_sub_connected)
-                        }
-                        binding.scanButton.isEnabled = status == LinkStatus.DISCONNECTED
-                        binding.disconnectButton.isEnabled = status != LinkStatus.DISCONNECTED
-                        setConnectedGlow(status == LinkStatus.CONNECTED)
+                        currentStatus = status
+                        applyStatusUi(status)
+                    }
+                }
+                launch {
+                    ObeliskState.connectedHost.collect { host ->
+                        val b = _binding ?: return@collect
+                        b.hostChipText.text = if (host.isNullOrBlank()) "Local Wi-Fi" else host
+                    }
+                }
+                launch {
+                    ObeliskState.connectedSinceMs.collect { since ->
+                        connectedSinceMs = since
+                        updateUptimeLabel()
                     }
                 }
                 launch {
@@ -113,81 +164,102 @@ class LinkFragment : Fragment() {
                             if (text.isBlank()) View.GONE else View.VISIBLE
                     }
                 }
+                launch {
+                    while (true) {
+                        if (currentStatus == LinkStatus.CONNECTED) {
+                            updateUptimeLabel()
+                        }
+                        delay(1000L)
+                    }
+                }
             }
         }
 
+        binding.arcaneSeal.setHostVisible(!isHidden)
         refreshRitesBanner()
     }
 
     override fun onResume() {
         super.onResume()
+        _binding?.arcaneSeal?.setHostVisible(!isHidden)
         refreshRitesBanner()
+    }
+
+    override fun onPause() {
+        _binding?.arcaneSeal?.setHostVisible(false)
+        super.onPause()
     }
 
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
+        _binding?.arcaneSeal?.setHostVisible(!hidden)
         if (!hidden && _binding != null) {
             refreshRitesBanner()
         }
     }
 
     override fun onDestroyView() {
-        glowAnimator?.cancel()
-        glowAnimator = null
+        _binding?.arcaneSeal?.setHostVisible(false)
         _binding = null
         super.onDestroyView()
     }
 
+    private fun applyStatusUi(status: LinkStatus) {
+        val b = _binding ?: return
+        b.arcaneSeal.setStatus(status)
+        b.statusText.text = when (status) {
+            LinkStatus.DISCONNECTED -> getString(R.string.status_disconnected)
+            LinkStatus.CONNECTING -> getString(R.string.status_connecting)
+            LinkStatus.CONNECTED -> getString(R.string.status_connected)
+        }
+        b.statusSubtext.text = when (status) {
+            LinkStatus.DISCONNECTED -> getString(R.string.status_hint_unbound)
+            LinkStatus.CONNECTING -> getString(R.string.status_hint_connecting)
+            LinkStatus.CONNECTED -> getString(R.string.status_hint_bound)
+        }
+
+        b.scanButton.visibility = if (status == LinkStatus.DISCONNECTED) View.VISIBLE else View.GONE
+        b.cancelButton.visibility = if (status == LinkStatus.CONNECTING) View.VISIBLE else View.GONE
+        b.severHoldCard.visibility = if (status == LinkStatus.CONNECTED) View.VISIBLE else View.GONE
+        b.telemetryRow.visibility = if (status == LinkStatus.CONNECTED) View.VISIBLE else View.GONE
+
+        if (status != LinkStatus.CONNECTED) {
+            b.severHoldFill.scaleX = 0f
+        } else {
+            updateUptimeLabel()
+        }
+    }
+
+    private fun updateUptimeLabel() {
+        val b = _binding ?: return
+        val since = connectedSinceMs ?: run {
+            b.uptimeChipText.text = "00:00"
+            return
+        }
+        val elapsedSec = ((System.currentTimeMillis() - since) / 1000L).coerceAtLeast(0L)
+        val hours = elapsedSec / 3600L
+        val mins = (elapsedSec % 3600L) / 60L
+        val secs = elapsedSec % 60L
+        b.uptimeChipText.text = if (hours > 0L) {
+            String.format("%02d:%02d:%02d", hours, mins, secs)
+        } else {
+            String.format("%02d:%02d", mins, secs)
+        }
+    }
+
     private fun refreshRitesBanner() {
         val ctx = context ?: return
-        val binding = _binding ?: return
+        val b = _binding ?: return
         val missing = PermissionChecks.missingRitesCount(ctx)
         if (missing > 0) {
-            binding.ritesBannerCard.visibility = View.VISIBLE
-            binding.ritesBannerText.text = if (missing == 1) {
+            b.ritesBannerCard.visibility = View.VISIBLE
+            b.ritesBannerText.text = if (missing == 1) {
                 "1 rite of preparation remaining"
             } else {
                 "$missing rites of preparation remaining"
             }
         } else {
-            binding.ritesBannerCard.visibility = View.GONE
-        }
-    }
-
-    /** A soft breathing glow around the status card while bound to the
-     * obelisk — a green stroke plus a slowly pulsing elevation/shadow so
-     * the connected state actually feels alive rather than just a label
-     * change. */
-    private fun setConnectedGlow(active: Boolean) {
-        val binding = _binding ?: return
-        val ctx = context ?: return
-        glowAnimator?.cancel()
-        glowAnimator = null
-        val density = resources.displayMetrics.density
-        val card = binding.statusCard
-        if (active) {
-            val glowColor = ContextCompat.getColor(ctx, R.color.rune_success)
-            card.strokeColor = glowColor
-            card.strokeWidth = (2 * density).toInt()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                card.outlineSpotShadowColor = glowColor
-                card.outlineAmbientShadowColor = glowColor
-            }
-            glowAnimator = ObjectAnimator.ofFloat(card, "cardElevation", 6f, 20f).apply {
-                duration = 1300
-                repeatMode = ObjectAnimator.REVERSE
-                repeatCount = ObjectAnimator.INFINITE
-                start()
-            }
-        } else {
-            card.strokeColor = ContextCompat.getColor(ctx, R.color.rune_panel_border)
-            card.strokeWidth = (1 * density).toInt()
-            card.cardElevation = 6f
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val defaultShadow = ContextCompat.getColor(ctx, android.R.color.black)
-                card.outlineSpotShadowColor = defaultShadow
-                card.outlineAmbientShadowColor = defaultShadow
-            }
+            b.ritesBannerCard.visibility = View.GONE
         }
     }
 

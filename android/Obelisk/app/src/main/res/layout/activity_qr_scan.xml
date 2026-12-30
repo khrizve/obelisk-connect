@@ -9,25 +9,23 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <ImageView
-        android:layout_width="260dp"
-        android:layout_height="260dp"
-        android:layout_gravity="center"
-        android:src="@drawable/ic_scan_frame"
-        android:contentDescription="@null" />
+    <com.sorcerer.obelisk.qr.ScanOverlayView
+        android:id="@+id/scanOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
         android:layout_marginTop="48dp"
+        android:background="#CC14121F"
         android:paddingHorizontal="18dp"
         android:paddingVertical="10dp"
-        android:background="#CC14121F"
-        android:text="Scan the Sigil"
+        android:text="@string/scan_sigil"
         android:textColor="@color/rune_gold_bright"
-        android:textStyle="bold"
         android:textSize="16sp"
+        android:textStyle="bold"
         android:typeface="serif" />
 
     <TextView
@@ -35,13 +33,13 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:padding="28dp"
         android:background="#E60B0A12"
+        android:gravity="center"
+        android:padding="28dp"
         android:text="Point the eye of your device at the sigil upon the obelisk's glass."
         android:textColor="@color/rune_gold"
         android:textSize="15sp"
-        android:typeface="sans"
         android:textStyle="italic"
-        android:gravity="center" />
+        android:typeface="sans" />
 
 </FrameLayout>

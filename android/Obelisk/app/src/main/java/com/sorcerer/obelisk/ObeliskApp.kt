@@ -21,12 +21,26 @@ object ObeliskState {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError
 
+    private val _connectedHost = MutableStateFlow<String?>(null)
+    val connectedHost: StateFlow<String?> = _connectedHost
+
+    private val _connectedSinceMs = MutableStateFlow<Long?>(null)
+    val connectedSinceMs: StateFlow<Long?> = _connectedSinceMs
+
     fun setStatus(s: LinkStatus) {
         _status.value = s
     }
 
     fun setError(message: String?) {
         _lastError.value = message
+    }
+
+    fun setHost(host: String?) {
+        _connectedHost.value = host
+    }
+
+    fun setConnectedSince(epochMs: Long?) {
+        _connectedSinceMs.value = epochMs
     }
 }
 
