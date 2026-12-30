@@ -22,29 +22,56 @@ import com.sorcerer.obelisk.net.Protocol
 import com.sorcerer.obelisk.ui.MainActivity
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Handles directory listing, thumbnails, PC -> Phone streaming uploads
- * (multi-file aware), and Phone -> PC multi-file pushes with live progress
- * and status-bar notifications.
+ * (direct raw TCP with legacy WS fallback), and Phone -> PC multi-file
+ * pushes (direct raw TCP) with live speed, progress, and notifications.
  */
 object FileManagerHandler {
 
     private const val CHUNK_SIZE = 512 * 1024
+    private const val TCP_CHUNK_SIZE = 1024 * 1024
+    private const val TCP_CONNECT_TIMEOUT_MS = 8000
+    private const val TCP_READ_TIMEOUT_MS = 15000
     private const val THUMB_TARGET_PX = 160
     private const val MAX_QUEUED_BYTES = 4L * 1024 * 1024
     private const val THROTTLE_POLL_MS = 25L
-    private const val PROGRESS_EMIT_INTERVAL_MS = 120L
+    private const val PROGRESS_EMIT_INTERVAL_MS = 150L
+    private const val NOTIF_EMIT_INTERVAL_MS = 700L
     private const val NOTIF_TRANSFER_ID = 44
 
     private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
     private val pushExecutor = Executors.newSingleThreadExecutor()
+    private val receiveExecutor = Executors.newSingleThreadExecutor()
+    private val fetchExecutor = Executors.newSingleThreadExecutor()
+    private val notifExecutor = Executors.newSingleThreadExecutor()
+
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
+
+    private class PendingPushReady(
+        val latch: CountDownLatch = CountDownLatch(1),
+        @Volatile var port: Int = -1
+    )
+
+    private class PendingPushAck(
+        val latch: CountDownLatch = CountDownLatch(1),
+        @Volatile var ok: Boolean = false
+    )
+
+    private val pushReadyLatches = ConcurrentHashMap<String, PendingPushReady>()
+    private val pushAckLatches = ConcurrentHashMap<String, PendingPushAck>()
 
     private class IncomingUpload(
         val file: File,
@@ -93,12 +120,53 @@ object FileManagerHandler {
         ObeliskSocket.send(response.toString())
     }
 
-    fun getFile(path: String) {
+    fun getFile(path: String, pcIp: String? = null, transferId: String? = null, tcpPort: Int = 0) {
         val file = File(path)
         if (!file.exists() || !file.isFile) {
             ObeliskSocket.send(Protocol.error("File not found: $path"))
             return
         }
+
+        if (!pcIp.isNullOrBlank() && !transferId.isNullOrBlank() && tcpPort > 0) {
+            fetchExecutor.execute {
+                val socket = Socket()
+                activeSockets.add(socket)
+                val startMs = System.currentTimeMillis()
+                var sentBytes = 0L
+                try {
+                    // Leave kernel TCP buffer sizes and Nagle untouched so Android auto-tuning uses 4-8 MB.
+                    socket.connect(InetSocketAddress(pcIp, tcpPort), TCP_CONNECT_TIMEOUT_MS)
+                    val out = socket.getOutputStream()
+                    out.write("$transferId\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+
+                    file.inputStream().use { input ->
+                        val buffer = ByteArray(TCP_CHUNK_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            sentBytes += read
+                        }
+                    }
+                    out.flush()
+                    runCatching { socket.shutdownOutput() }
+                    val sec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000.0
+                    val mb = sentBytes / (1024.0 * 1024.0)
+                    Log.i("FileManagerHandler", String.format("TCP getFile finished: %s (%.1f MB in %.2f s, %.1f MB/s)", file.name, mb, sec, mb / sec))
+                } catch (e: Exception) {
+                    Log.e("FileManagerHandler", "TCP getFile failed for ${file.name}: ${e.message}")
+                    if (ObeliskSocket.isConnected) {
+                        ObeliskSocket.send(Protocol.error("Transfer failed for ${file.name}: ${e.message}"))
+                    }
+                } finally {
+                    activeSockets.remove(socket)
+                    runCatching { socket.close() }
+                }
+            }
+            return
+        }
+
         Thread {
             try {
                 val size = file.length()
@@ -195,7 +263,166 @@ object FileManagerHandler {
         }
     }
 
-    // ---- PC -> Phone streaming upload receiver ----
+    // ---- PC -> Phone direct raw TCP upload receiver ----
+
+    fun handleTcpUploadOffer(context: Context, pcIp: String?, json: JSONObject) {
+        val transferId = json.optString("transferId")
+        val port = json.optInt("port", 0)
+        val rawName = json.optString("name").ifBlank { "uploaded_file" }
+        val safeName = File(rawName).name
+        val rawDir = json.optString("dir")
+        val totalSize = json.optLong("size", 0L).coerceAtLeast(0L)
+        val batchIndex = json.optInt("batchIndex", 1).coerceAtLeast(1)
+        val batchTotal = json.optInt("batchTotal", 1).coerceAtLeast(1)
+        if (transferId.isBlank() || port <= 0 || pcIp.isNullOrBlank()) {
+            ObeliskSocket.send(Protocol.error("Invalid TCP upload offer for \"$safeName\"."))
+            return
+        }
+
+        val appContext = context.applicationContext
+        receiveExecutor.execute {
+            var targetDir = if (rawDir.isNotBlank()) File(rawDir) else File(defaultRoot())
+            if (!targetDir.exists() || !targetDir.isDirectory || !targetDir.canWrite()) {
+                targetDir = File(defaultRoot())
+            }
+            val destFile = uniqueFileIn(targetDir, safeName)
+            val socket = Socket()
+            activeSockets.add(socket)
+            var receivedBytes = 0L
+            var completed = false
+            val startMs = System.currentTimeMillis()
+
+            try {
+                // Leave kernel TCP buffer sizes and Nagle untouched so Android auto-tuning uses 4-16 MB.
+                socket.soTimeout = TCP_READ_TIMEOUT_MS
+                socket.connect(InetSocketAddress(pcIp, port), TCP_CONNECT_TIMEOUT_MS)
+
+                val out = socket.getOutputStream()
+                out.write("$transferId\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+
+                val startProgress = TransferProgress(
+                    fileName = destFile.name,
+                    isOutgoing = false,
+                    bytesDone = 0L,
+                    totalBytes = totalSize,
+                    currentIndex = batchIndex,
+                    totalFiles = batchTotal,
+                    speedBytesPerSec = 0L
+                )
+                ObeliskState.setTransferProgress(startProgress)
+                notifyProgressAsync(appContext, startProgress)
+
+                val input = socket.getInputStream()
+                val buffer = ByteArray(TCP_CHUNK_SIZE)
+                var lastEmitMs = System.currentTimeMillis()
+                var lastNotifMs = lastEmitMs
+                var lastEmitBytes = 0L
+                var smoothedBps = 0L
+
+                BufferedOutputStream(FileOutputStream(destFile), TCP_CHUNK_SIZE).use { fileOut ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        fileOut.write(buffer, 0, read)
+                        receivedBytes += read
+
+                        val now = System.currentTimeMillis()
+                        val dt = now - lastEmitMs
+                        if (dt >= PROGRESS_EMIT_INTERVAL_MS || (totalSize > 0L && receivedBytes >= totalSize)) {
+                            if (dt >= 10L) {
+                                val instBps = ((receivedBytes - lastEmitBytes) * 1000L) / dt
+                                smoothedBps = if (smoothedBps > 0L) {
+                                    (smoothedBps * 65L + instBps * 35L) / 100L
+                                } else instBps
+                                lastEmitMs = now
+                                lastEmitBytes = receivedBytes
+                            }
+                            val p = TransferProgress(
+                                fileName = destFile.name,
+                                isOutgoing = false,
+                                bytesDone = receivedBytes,
+                                totalBytes = totalSize,
+                                currentIndex = batchIndex,
+                                totalFiles = batchTotal,
+                                speedBytesPerSec = smoothedBps
+                            )
+                            ObeliskState.setTransferProgress(p)
+                            if (now - lastNotifMs >= NOTIF_EMIT_INTERVAL_MS) {
+                                lastNotifMs = now
+                                notifyProgressAsync(appContext, p)
+                            }
+                        }
+                    }
+                    fileOut.flush()
+                }
+
+                if (totalSize <= 0L || receivedBytes >= totalSize) {
+                    completed = true
+                    val sec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000.0
+                    val mb = receivedBytes / (1024.0 * 1024.0)
+                    Log.i("FileManagerHandler", String.format("TCP receive finished: %s (%.1f MB in %.2f s, %.1f MB/s)", destFile.name, mb, sec, mb / sec))
+                    MediaScannerConnection.scanFile(
+                        appContext,
+                        arrayOf(destFile.absolutePath),
+                        null,
+                        null
+                    )
+                    ObeliskSocket.send(Protocol.uploadAck(transferId, destFile.name, targetDir.absolutePath))
+                    ObeliskState.recordTransfer(
+                        label = destFile.name,
+                        detail = "Received · ${formatBytes(receivedBytes)}",
+                        isOutgoing = false
+                    )
+                    if (batchIndex >= batchTotal) {
+                        ObeliskState.setTransferProgress(null)
+                        val summary = if (batchTotal > 1) {
+                            "Received $batchTotal files from PC"
+                        } else {
+                            "Received ${destFile.name}"
+                        }
+                        notifyCompleteAsync(appContext, "Transfer complete", summary)
+                        ObeliskState.emitTransferEvent(summary, isOutgoing = false)
+                    }
+                } else {
+                    throw IllegalStateException("Stream ended early ($receivedBytes / $totalSize bytes)")
+                }
+            } catch (e: Exception) {
+                Log.e("FileManagerHandler", "handleTcpUploadOffer failed: ${e.message}")
+                if (!completed) {
+                    runCatching { destFile.delete() }
+                }
+                ObeliskState.setTransferProgress(null)
+                cancelTransferNotificationAsync(appContext)
+                if (ObeliskSocket.isConnected) {
+                    ObeliskSocket.send(Protocol.error("Upload failed for \"${destFile.name}\": ${e.message}"))
+                }
+            } finally {
+                activeSockets.remove(socket)
+                runCatching { socket.close() }
+            }
+        }
+    }
+
+    fun onTcpPushReady(json: JSONObject) {
+        val transferId = json.optString("transferId")
+        val port = json.optInt("port", -1)
+        pushReadyLatches[transferId]?.let { pending ->
+            pending.port = port
+            pending.latch.countDown()
+        }
+    }
+
+    fun onTcpPushAck(json: JSONObject) {
+        val transferId = json.optString("transferId")
+        pushAckLatches[transferId]?.let { pending ->
+            pending.ok = true
+            pending.latch.countDown()
+        }
+    }
+
+    // ---- PC -> Phone streaming upload receiver (legacy WS fallback) ----
 
     fun handleUploadMeta(context: Context, json: JSONObject) {
         val transferId = json.optString("transferId")
@@ -279,7 +506,7 @@ object FileManagerHandler {
             runCatching { upload.stream.close() }
             runCatching { upload.file.delete() }
             ObeliskState.setTransferProgress(null)
-            cancelTransferNotification(context)
+            cancelTransferNotificationAsync(context)
             ObeliskSocket.send(Protocol.error("Upload failed for \"${upload.file.name}\": ${e.message}"))
         }
     }
@@ -313,18 +540,30 @@ object FileManagerHandler {
                 } else {
                     "Received ${upload.file.name}"
                 }
-                notifyComplete(context, "Transfer complete", summary)
+                notifyCompleteAsync(context, "Transfer complete", summary)
                 ObeliskState.emitTransferEvent(summary, isOutgoing = false)
             }
         } catch (e: Exception) {
             Log.e("FileManagerHandler", "handleUploadComplete failed: ${e.message}")
             ObeliskState.setTransferProgress(null)
-            cancelTransferNotification(context)
+            cancelTransferNotificationAsync(context)
             ObeliskSocket.send(Protocol.error("Failed to finalize \"${upload.file.name}\": ${e.message}"))
         }
     }
 
     fun cancelAllUploads(context: Context) {
+        val sockets = activeSockets.toList()
+        activeSockets.clear()
+        sockets.forEach { s -> runCatching { s.close() } }
+
+        val readyPending = pushReadyLatches.values.toList()
+        pushReadyLatches.clear()
+        readyPending.forEach { it.latch.countDown() }
+
+        val ackPending = pushAckLatches.values.toList()
+        pushAckLatches.clear()
+        ackPending.forEach { it.latch.countDown() }
+
         val pending = incomingUploads.values.toList()
         incomingUploads.clear()
         pending.forEach { upload ->
@@ -332,7 +571,7 @@ object FileManagerHandler {
             runCatching { upload.file.delete() }
         }
         ObeliskState.setTransferProgress(null)
-        cancelTransferNotification(context)
+        cancelTransferNotificationAsync(context)
     }
 
     private fun uniqueFileIn(dir: File, name: String): File {
@@ -387,6 +626,154 @@ object FileManagerHandler {
                     }
 
                     lastName = displayName
+                    val pcIp = ObeliskState.connectedIp.value
+
+                    if (!pcIp.isNullOrBlank()) {
+                        val transferId = UUID.randomUUID().toString()
+                        val ready = PendingPushReady()
+                        val ack = PendingPushAck()
+                        pushReadyLatches[transferId] = ready
+                        pushAckLatches[transferId] = ack
+
+                        var sentBytes = 0L
+                        var fileAborted = false
+
+                        try {
+                            ObeliskSocket.send(
+                                JSONObject()
+                                    .put("type", Protocol.TCP_PUSH_REQUEST)
+                                    .put("transferId", transferId)
+                                    .put("name", displayName)
+                                    .put("size", fileSize)
+                                    .put("batchIndex", batchIndex)
+                                    .put("batchTotal", totalFiles)
+                                    .toString()
+                            )
+
+                            val gotReady = ready.latch.await(10L, TimeUnit.SECONDS)
+                            pushReadyLatches.remove(transferId)
+                            if (!gotReady || ready.port <= 0 || !ObeliskSocket.isConnected) {
+                                pushAckLatches.remove(transferId)
+                                if (!ObeliskSocket.isConnected) {
+                                    aborted = true
+                                    break
+                                }
+                                ObeliskSocket.send(Protocol.error("PC did not open transfer channel for \"$displayName\"."))
+                                continue
+                            }
+
+                            val inputStream = cr.openInputStream(uri)
+                            if (inputStream == null) {
+                                pushAckLatches.remove(transferId)
+                                ObeliskSocket.send(Protocol.error("Could not read \"$displayName\"."))
+                                continue
+                            }
+
+                            val s = Socket()
+                            activeSockets.add(s)
+                            val startMs = System.currentTimeMillis()
+                            try {
+                                // Leave kernel TCP buffer sizes and Nagle untouched so Android auto-tuning uses 4-8 MB.
+                                s.connect(InetSocketAddress(pcIp, ready.port), TCP_CONNECT_TIMEOUT_MS)
+
+                                val out = s.getOutputStream()
+                                out.write("$transferId\n".toByteArray(Charsets.UTF_8))
+                                out.flush()
+
+                                val startProgress = TransferProgress(
+                                    fileName = displayName,
+                                    isOutgoing = true,
+                                    bytesDone = 0L,
+                                    totalBytes = fileSize,
+                                    currentIndex = batchIndex,
+                                    totalFiles = totalFiles,
+                                    speedBytesPerSec = 0L
+                                )
+                                ObeliskState.setTransferProgress(startProgress)
+                                notifyProgressAsync(appContext, startProgress)
+
+                                var lastEmitMs = System.currentTimeMillis()
+                                var lastNotifMs = lastEmitMs
+                                var lastEmitBytes = 0L
+                                var smoothedBps = 0L
+
+                                inputStream.use { input ->
+                                    val buffer = ByteArray(TCP_CHUNK_SIZE)
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read <= 0) break
+                                        if (!ObeliskSocket.isConnected) {
+                                            fileAborted = true
+                                            aborted = true
+                                            break
+                                        }
+                                        out.write(buffer, 0, read)
+                                        sentBytes += read
+
+                                        val now = System.currentTimeMillis()
+                                        val dt = now - lastEmitMs
+                                        if (dt >= PROGRESS_EMIT_INTERVAL_MS || (fileSize > 0L && sentBytes >= fileSize)) {
+                                            if (dt >= 10L) {
+                                                val instBps = ((sentBytes - lastEmitBytes) * 1000L) / dt
+                                                smoothedBps = if (smoothedBps > 0L) {
+                                                    (smoothedBps * 65L + instBps * 35L) / 100L
+                                                } else instBps
+                                                lastEmitMs = now
+                                                lastEmitBytes = sentBytes
+                                            }
+                                            val p = TransferProgress(
+                                                fileName = displayName,
+                                                isOutgoing = true,
+                                                bytesDone = sentBytes,
+                                                totalBytes = fileSize,
+                                                currentIndex = batchIndex,
+                                                totalFiles = totalFiles,
+                                                speedBytesPerSec = smoothedBps
+                                            )
+                                            ObeliskState.setTransferProgress(p)
+                                            if (now - lastNotifMs >= NOTIF_EMIT_INTERVAL_MS) {
+                                                lastNotifMs = now
+                                                notifyProgressAsync(appContext, p)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                out.flush()
+                                runCatching { s.shutdownOutput() }
+                                val sec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000.0
+                                val mb = sentBytes / (1024.0 * 1024.0)
+                                Log.i("FileManagerHandler", String.format("TCP push finished: %s (%.1f MB in %.2f s, %.1f MB/s)", displayName, mb, sec, mb / sec))
+                            } finally {
+                                activeSockets.remove(s)
+                                runCatching { s.close() }
+                            }
+
+                            if (!fileAborted) {
+                                val gotAck = ack.latch.await(15L, TimeUnit.SECONDS)
+                                if (gotAck && ack.ok) {
+                                    sentCount++
+                                    ObeliskState.recordTransfer(
+                                        label = displayName,
+                                        detail = "Sent · ${formatBytes(sentBytes)}",
+                                        isOutgoing = true
+                                    )
+                                } else if (!ObeliskSocket.isConnected) {
+                                    aborted = true
+                                    break
+                                } else {
+                                    ObeliskSocket.send(Protocol.error("PC did not confirm receipt of \"$displayName\"."))
+                                }
+                            } else {
+                                break
+                            }
+                        } finally {
+                            pushReadyLatches.remove(transferId)
+                            pushAckLatches.remove(transferId)
+                        }
+                        continue
+                    }
+
                     val pushPath = "push://${UUID.randomUUID()}/$displayName"
                     val totalChunks = if (fileSize > 0L) {
                         ((fileSize + CHUNK_SIZE - 1) / CHUNK_SIZE).toInt().coerceAtLeast(1)
@@ -497,10 +884,10 @@ object FileManagerHandler {
                 } else {
                     "Sent $lastName to PC"
                 }
-                notifyComplete(appContext, "Transfer complete", summary)
+                notifyCompleteAsync(appContext, "Transfer complete", summary)
                 ObeliskState.emitTransferEvent(summary, isOutgoing = true)
             } else {
-                cancelTransferNotification(appContext)
+                cancelTransferNotificationAsync(appContext)
             }
         }
     }
@@ -516,6 +903,21 @@ object FileManagerHandler {
         )
     }
 
+    private fun notifyProgressAsync(context: Context, p: TransferProgress) {
+        val appContext = context.applicationContext
+        notifExecutor.execute { notifyProgress(appContext, p) }
+    }
+
+    private fun notifyCompleteAsync(context: Context, title: String, body: String) {
+        val appContext = context.applicationContext
+        notifExecutor.execute { notifyComplete(appContext, title, body) }
+    }
+
+    private fun cancelTransferNotificationAsync(context: Context) {
+        val appContext = context.applicationContext
+        notifExecutor.execute { cancelTransferNotification(appContext) }
+    }
+
     private fun notifyProgress(context: Context, p: TransferProgress) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val verb = if (p.isOutgoing) "Sending" else "Receiving"
@@ -524,10 +926,17 @@ object FileManagerHandler {
         val indeterminate = p.totalBytes <= 0L
         val pct = if (indeterminate) 0 else ((p.bytesDone * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
 
+        val speedPrefix = formatSpeed(p.speedBytesPerSec).let { if (it.isNotEmpty()) "$it · " else "" }
+        val bodyText = if (indeterminate) {
+            "$speedPrefix${formatBytes(p.bytesDone)}"
+        } else {
+            "$pct% · $speedPrefix${formatBytes(p.bytesDone)} / ${formatBytes(p.totalBytes)}"
+        }
+
         val notif = NotificationCompat.Builder(context, ObeliskApp.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_rune_notif)
             .setContentTitle("$verb$count · ${p.fileName}")
-            .setContentText(if (indeterminate) formatBytes(p.bytesDone) else "$pct% · ${formatBytes(p.bytesDone)} / ${formatBytes(p.totalBytes)}")
+            .setContentText(bodyText)
             .setProgress(max, pct, indeterminate)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -564,6 +973,16 @@ object FileManagerHandler {
             bytes >= mb -> String.format("%.1f MB", bytes / mb)
             bytes >= kb -> String.format("%.0f KB", bytes / kb)
             else -> "$bytes B"
+        }
+    }
+
+    fun formatSpeed(bytesPerSec: Long): String {
+        if (bytesPerSec < 1024L) return ""
+        val mb = 1024.0 * 1024.0
+        return if (bytesPerSec >= 1024L * 1024L) {
+            String.format("%.1f MB/s", bytesPerSec / mb)
+        } else {
+            String.format("%.0f KB/s", bytesPerSec / 1024.0)
         }
     }
 }

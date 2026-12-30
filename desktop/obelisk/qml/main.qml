@@ -470,7 +470,7 @@ ApplicationWindow {
             id: transferCard
             z: 20
             visible: fileManager.transferActive || fileManager.transferToastText.length > 0
-            width: 340
+            width: 360
             height: fileManager.transferActive ? activeCol.implicitHeight + 28 : toastRow.implicitHeight + 24
             anchors.right: parent.right
             anchors.bottom: parent.bottom
@@ -504,7 +504,7 @@ ApplicationWindow {
                     }
 
                     Text {
-                        width: parent.width - 66
+                        width: parent.width - 24 - transferMetaText.implicitWidth - 16
                         text: (fileManager.transferOutgoing ? "Sending" : "Receiving")
                               + (fileManager.transferTotal > 1 ? " " + fileManager.transferIndex + "/" + fileManager.transferTotal : "")
                               + " \u00B7 " + fileManager.transferFileName
@@ -517,11 +517,16 @@ ApplicationWindow {
                     }
 
                     Text {
-                        width: 42
+                        id: transferMetaText
                         horizontalAlignment: Text.AlignRight
-                        text: fileManager.transferProgress >= 0
-                              ? Math.round(Math.max(0, Math.min(1, fileManager.transferProgress)) * 100) + "%"
-                              : "\u2026"
+                        text: {
+                            var pct = fileManager.transferProgress >= 0
+                                      ? Math.round(Math.max(0, Math.min(1, fileManager.transferProgress)) * 100) + "%"
+                                      : "\u2026";
+                            return fileManager.transferSpeedText.length > 0
+                                   ? fileManager.transferSpeedText + " \u00B7 " + pct
+                                   : pct;
+                        }
                         color: Theme.goldBright
                         font.family: "monospace"
                         font.pixelSize: 11

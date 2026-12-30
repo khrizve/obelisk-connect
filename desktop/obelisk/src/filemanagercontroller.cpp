@@ -32,8 +32,10 @@ FileManagerController::FileManagerController(TowerServer *server, QObject *paren
     connect(m_server, &TowerServer::dirListingReceived, this, &FileManagerController::onDirListingReceived);
     connect(m_server, &TowerServer::fileProgress, this, &FileManagerController::onFileProgress);
     connect(m_server, &TowerServer::fileDataReceived, this, &FileManagerController::onFileDataReceived);
+    connect(m_server, &TowerServer::fileTransferComplete, this, &FileManagerController::onFileTransferComplete);
     connect(m_server, &TowerServer::thumbnailReceived, this, &FileManagerController::onThumbnailReceived);
     connect(m_server, &TowerServer::incomingPushProgress, this, &FileManagerController::onIncomingPushProgress);
+    connect(m_server, &TowerServer::tcpPushFinished, this, &FileManagerController::onTcpPushFinished);
     connect(m_server, &TowerServer::uploadProgress, this, &FileManagerController::onUploadProgress);
     connect(m_server, &TowerServer::uploadFinished, this, &FileManagerController::onUploadFinished);
     connect(m_server, &TowerServer::errorOccurred, this, &FileManagerController::onErrorOccurred);
@@ -220,12 +222,13 @@ void FileManagerController::dismissTransferToast()
     }
 }
 
-void FileManagerController::setTransferState(bool active, bool outgoing, const QString &fileName, double progress, int index, int total)
+void FileManagerController::setTransferState(bool active, bool outgoing, const QString &fileName, double progress, int index, int total, double bytesPerSec)
 {
     m_transferActive = active;
     m_transferOutgoing = outgoing;
     m_transferFileName = fileName;
     m_transferProgress = progress;
+    m_transferSpeedText = active ? formatSpeed(bytesPerSec) : QString();
     m_transferIndex = index;
     m_transferTotal = total;
     emit transferStateChanged();
@@ -241,25 +244,7 @@ void FileManagerController::showTransferToast(const QString &text, bool canOpenD
 
 QString FileManagerController::uniqueDownloadPath(const QString &name) const
 {
-    QString baseDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    if (baseDir.isEmpty())
-        baseDir = QDir::homePath();
-    QDir().mkpath(baseDir);
-
-    const QFileInfo info(name);
-    const QString base = info.completeBaseName().isEmpty() ? name : info.completeBaseName();
-    const QString ext = info.suffix();
-
-    QString candidate = QDir(baseDir).filePath(name);
-    int counter = 1;
-    while (QFileInfo::exists(candidate)) {
-        const QString numbered = ext.isEmpty()
-            ? QStringLiteral("%1 (%2)").arg(base).arg(counter)
-            : QStringLiteral("%1 (%2).%3").arg(base).arg(counter).arg(ext);
-        candidate = QDir(baseDir).filePath(numbered);
-        ++counter;
-    }
-    return candidate;
+    return TowerServer::uniqueDownloadPath(name);
 }
 
 QString FileManagerController::extensionOf(const QString &name)
@@ -282,6 +267,15 @@ QString FileManagerController::formatSize(qint64 bytes)
     return QStringLiteral("%1 %2").arg(size, 0, 'f', 1).arg(units[unit]);
 }
 
+QString FileManagerController::formatSpeed(double bytesPerSec)
+{
+    if (bytesPerSec >= 1024.0 * 1024.0)
+        return QStringLiteral("%1 MB/s").arg(bytesPerSec / (1024.0 * 1024.0), 0, 'f', 1);
+    if (bytesPerSec >= 1024.0)
+        return QStringLiteral("%1 KB/s").arg(bytesPerSec / 1024.0, 0, 'f', 0);
+    return QString();
+}
+
 void FileManagerController::onDirListingReceived(const QString &path, const QVariantList &entries)
 {
     QVector<FileEntryModel::Entry> rows;
@@ -301,13 +295,65 @@ void FileManagerController::onDirListingReceived(const QString &path, const QVar
     setLoading(false);
 }
 
-void FileManagerController::onFileProgress(const QString &path, qint64 received, qint64 total)
+void FileManagerController::onFileProgress(const QString &path, qint64 received, qint64 total, double bytesPerSec)
 {
     if (path != m_pendingDownloadPath && path != m_pendingPreviewPath)
         return;
     const int pct = total > 0 ? static_cast<int>((received * 100) / total) : 0;
     const double mb = total / (1024.0 * 1024.0);
-    setStatusMessage(QStringLiteral("Receiving\u2026 %1% of %2 MB").arg(pct).arg(mb, 0, 'f', 1));
+    const QString speed = formatSpeed(bytesPerSec);
+    if (speed.isEmpty()) {
+        setStatusMessage(QStringLiteral("Receiving\u2026 %1% of %2 MB").arg(pct).arg(mb, 0, 'f', 1));
+    } else {
+        setStatusMessage(QStringLiteral("Receiving\u2026 %1% of %2 MB \u00B7 %3").arg(pct).arg(mb, 0, 'f', 1).arg(speed));
+    }
+}
+
+void FileManagerController::onFileTransferComplete(const QString &path, const QString &name, qint64, const QString &tempFilePath)
+{
+    if (path == m_pendingPreviewPath) {
+        m_pendingPreviewPath.clear();
+        setStatusMessage(QString());
+        showPreviewForFile(name, tempFilePath);
+        return;
+    }
+
+    if (path != m_pendingDownloadPath) {
+        QFile::remove(tempFilePath);
+        return;
+    }
+    m_pendingDownloadPath.clear();
+
+    auto *dialog = new QFileDialog(nullptr, QStringLiteral("Save file from the obelisk"));
+    dialog->setObjectName(QStringLiteral("downloadSaveDialog"));
+    dialog->setAcceptMode(QFileDialog::AcceptSave);
+    dialog->setFileMode(QFileDialog::AnyFile);
+    dialog->setOption(QFileDialog::DontUseNativeDialog, true);
+    dialog->selectFile(name);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+
+    connect(dialog, &QFileDialog::fileSelected, this, [this, name, tempFilePath](const QString &savePath) {
+        if (savePath.isEmpty()) {
+            QFile::remove(tempFilePath);
+            return;
+        }
+        if (QFile::exists(savePath))
+            QFile::remove(savePath);
+        if (QFile::rename(tempFilePath, savePath)) {
+            setStatusMessage(QStringLiteral("Saved \"%1\" to your machine.").arg(name));
+        } else if (QFile::copy(tempFilePath, savePath)) {
+            QFile::remove(tempFilePath);
+            setStatusMessage(QStringLiteral("Saved \"%1\" to your machine.").arg(name));
+        } else {
+            QFile::remove(tempFilePath);
+            setStatusMessage(QStringLiteral("Could not save \"%1\".").arg(name));
+        }
+    });
+    connect(dialog, &QFileDialog::rejected, this, [tempFilePath]() {
+        QFile::remove(tempFilePath);
+    });
+
+    dialog->open();
 }
 
 void FileManagerController::onFileDataReceived(const QString &path, const QString &name, qint64, const QByteArray &bytes)
@@ -417,6 +463,38 @@ void FileManagerController::showPreviewFor(const QString &name, const QByteArray
     openWithSystemDefault(name, bytes);
 }
 
+void FileManagerController::showPreviewForFile(const QString &name, const QString &filePath)
+{
+    const QString ext = extensionOf(name);
+    if (kImageExtensions.contains(ext)) {
+        emit imagePreviewReady(name, QUrl::fromLocalFile(filePath).toString());
+        return;
+    }
+    if (kTextExtensions.contains(ext)) {
+        QFile f(filePath);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray bytes = f.readAll();
+            f.close();
+            auto toUtf16 = QStringDecoder(QStringDecoder::Utf8);
+            const QString text = toUtf16(bytes);
+            if (!toUtf16.hasError()) {
+                QFile::remove(filePath);
+                emit textPreviewReady(name, text);
+                return;
+            }
+        }
+    }
+    openFileWithSystemDefault(name, filePath);
+}
+
+void FileManagerController::openFileWithSystemDefault(const QString &name, const QString &filePath)
+{
+    if (QDesktopServices::openUrl(QUrl::fromLocalFile(filePath)))
+        setStatusMessage(QStringLiteral("Opened \"%1\" with your system's default app.").arg(name));
+    else
+        setStatusMessage(QStringLiteral("Could not open \"%1\".").arg(name));
+}
+
 void FileManagerController::openWithSystemDefault(const QString &name, const QByteArray &bytes)
 {
     // QDesktopServices::openUrl already abstracts the xdg-open/open/start
@@ -445,24 +523,51 @@ void FileManagerController::onThumbnailReceived(const QString &path, const QByte
     m_model->setThumbnail(name, dataUrl);
 }
 
-void FileManagerController::onIncomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal)
+void FileManagerController::onIncomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal, double bytesPerSec)
 {
     m_incomingBatchIndex = batchIndex;
     m_incomingBatchTotal = batchTotal;
     if (batchIndex == 1 && received == 0)
         m_incomingBatchSavedCount = 0;
     const double progress = total > 0 ? static_cast<double>(received) / static_cast<double>(total) : -1.0;
-    setTransferState(true, false, name, progress, batchIndex, batchTotal);
+    setTransferState(true, false, name, progress, batchIndex, batchTotal, bytesPerSec);
 }
 
-void FileManagerController::onUploadProgress(const QString &name, qint64 sent, qint64 total)
+void FileManagerController::onTcpPushFinished(const QString &name, const QString &savedPath, int batchIndex, int batchTotal)
+{
+    m_incomingBatchIndex = batchIndex;
+    m_incomingBatchTotal = batchTotal;
+    m_incomingBatchSavedCount += 1;
+    const QString msg = batchTotal > 1
+        ? QStringLiteral("Received %1/%2 \u2192 Downloads: \"%3\"").arg(batchIndex).arg(batchTotal).arg(name)
+        : QStringLiteral("Received \"%1\" \u2192 Downloads.").arg(name);
+    setStatusMessage(msg);
+    if (batchIndex >= batchTotal) {
+        setTransferState(false, false, QString(), 0.0, 1, 1);
+        const QString summary = m_incomingBatchSavedCount > 1
+            ? QStringLiteral("Received %1 files \u2192 Downloads").arg(m_incomingBatchSavedCount)
+            : QStringLiteral("Received \"%1\" \u2192 Downloads").arg(name);
+        showTransferToast(summary, true);
+        emit filePushedFromPhone(summary, savedPath);
+        m_incomingBatchSavedCount = 0;
+        m_incomingBatchIndex = 1;
+        m_incomingBatchTotal = 1;
+    }
+}
+
+void FileManagerController::onUploadProgress(const QString &name, qint64 sent, qint64 total, double bytesPerSec)
 {
     m_uploading = true;
     m_uploadProgress = total > 0 ? static_cast<double>(sent) / static_cast<double>(total) : 1.0;
     emit uploadStateChanged();
-    setTransferState(true, true, name, m_uploadProgress, qMax(1, m_uploadBatchIndex), qMax(1, m_uploadBatchTotal));
+    setTransferState(true, true, name, m_uploadProgress, qMax(1, m_uploadBatchIndex), qMax(1, m_uploadBatchTotal), bytesPerSec);
     const int pct = static_cast<int>(m_uploadProgress * 100.0);
-    setStatusMessage(QStringLiteral("Beaming \"%1\"\u2026 %2%").arg(name).arg(pct));
+    const QString speed = formatSpeed(bytesPerSec);
+    if (speed.isEmpty()) {
+        setStatusMessage(QStringLiteral("Beaming \"%1\"\u2026 %2%").arg(name).arg(pct));
+    } else {
+        setStatusMessage(QStringLiteral("Beaming \"%1\"\u2026 %2% \u00B7 %3").arg(name).arg(pct).arg(speed));
+    }
 }
 
 void FileManagerController::onUploadFinished(const QString &name, const QString &dir)

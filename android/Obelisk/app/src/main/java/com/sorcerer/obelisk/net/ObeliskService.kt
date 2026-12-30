@@ -111,6 +111,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             currentPort = port
             usedPairKey = !pairKey.isNullOrBlank()
             val wsUrl = "ws://$ip:$port/ws"
+            ObeliskState.setIp(ip)
             ObeliskState.setHost("$ip:$port")
             ObeliskState.setStatus(LinkStatus.CONNECTING)
             ObeliskSocket.connect(wsUrl, token, pairKey, device)
@@ -155,6 +156,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         ObeliskSocket.disconnect()
         ObeliskState.setConnectedSince(null)
         ObeliskState.setHost(null)
+        ObeliskState.setIp(null)
         ObeliskState.setStatus(LinkStatus.DISCONNECTED)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -224,7 +226,9 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             }
             Protocol.GET_FILE -> {
                 val path = json.optString("path", "")
-                if (path.isNotBlank()) FileManagerHandler.getFile(path)
+                val transferId = json.optString("transferId").ifBlank { null }
+                val tcpPort = json.optInt("tcpPort", 0)
+                if (path.isNotBlank()) FileManagerHandler.getFile(path, currentIp, transferId, tcpPort)
             }
             Protocol.GET_THUMBNAIL -> {
                 val path = json.optString("path", "")
@@ -249,6 +253,9 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             Protocol.UPLOAD_META -> FileManagerHandler.handleUploadMeta(this, json)
             Protocol.UPLOAD_CHUNK -> FileManagerHandler.handleUploadChunk(this, json)
             Protocol.UPLOAD_COMPLETE -> FileManagerHandler.handleUploadComplete(this, json)
+            Protocol.TCP_UPLOAD_OFFER -> FileManagerHandler.handleTcpUploadOffer(this, currentIp, json)
+            Protocol.TCP_PUSH_READY -> FileManagerHandler.onTcpPushReady(json)
+            Protocol.TCP_PUSH_ACK -> FileManagerHandler.onTcpPushAck(json)
         }
     }
 

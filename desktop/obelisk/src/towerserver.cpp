@@ -10,18 +10,46 @@
 #include <QSettings>
 #include <QSysInfo>
 #include <QFileInfo>
+#include <QDir>
+#include <QStandardPaths>
+#include <QAbstractSocket>
+#include <QMutexLocker>
+#include <QMetaObject>
+#include <functional>
 
 namespace {
-constexpr qint64 kUploadChunkSize = 256 * 1024;
-constexpr qint64 kMaxUploadBufferedBytes = 2 * 1024 * 1024;
+constexpr qint64 kTcpChunkSize = 1024 * 1024;
+constexpr qint64 kMaxTcpBufferedBytes = 4 * 1024 * 1024;
+constexpr int kMaxHandshakeBytes = 128;
+constexpr qint64 kProgressEmitIntervalMs = 100;
+constexpr qint64 kHandshakeTimeoutMs = 5000;
+
+class RawTcpServer : public QTcpServer
+{
+public:
+    explicit RawTcpServer(std::function<void(qintptr)> onAccept, QObject *parent = nullptr)
+        : QTcpServer(parent)
+        , m_onAccept(std::move(onAccept))
+    {}
+
+protected:
+    void incomingConnection(qintptr handle) override
+    {
+        if (m_onAccept)
+            m_onAccept(handle);
+    }
+
+private:
+    std::function<void(qintptr)> m_onAccept;
+};
 }
 
 TowerServer::TowerServer(QObject *parent)
     : QObject(parent)
     , m_server(new QWebSocketServer(QStringLiteral("Obelisk"),
                                      QWebSocketServer::NonSecureMode, this))
+    , m_tcpServer(new RawTcpServer([this](qintptr sd) { onRawTcpConnection(sd); }, this))
     , m_tokenTimer(new QTimer(this))
-    , m_uploadTimer(new QTimer(this))
 {
     QSettings settings;
     m_trustedKey = settings.value(QStringLiteral("trusted/key")).toString();
@@ -34,13 +62,22 @@ TowerServer::TowerServer(QObject *parent)
         if (!isBound())
             rotateToken();
     });
-
-    m_uploadTimer->setInterval(5);
-    connect(m_uploadTimer, &QTimer::timeout, this, &TowerServer::pumpUpload);
 }
 
 TowerServer::~TowerServer()
 {
+    cancelAllTransfers();
+    const auto workers = m_tcpWorkers;
+    m_tcpWorkers.clear();
+    for (const auto &w : workers) {
+        if (w.thread) {
+            w.thread->disconnect(this);
+            w.thread->wait(2000);
+            delete w.thread;
+        }
+    }
+    if (m_tcpServer->isListening())
+        m_tcpServer->close();
     if (m_server->isListening())
         m_server->close();
 }
@@ -56,8 +93,43 @@ void TowerServer::start()
         return;
     }
 
+    if (m_tcpServer->listen(QHostAddress::AnyIPv4, kTcpPort) ||
+        m_tcpServer->listen(QHostAddress::AnyIPv4, 0)) {
+        m_tcpPort = m_tcpServer->serverPort();
+        qInfo() << "Obelisk direct TCP stream listening on port" << m_tcpPort;
+    } else {
+        m_tcpPort = 0;
+        qWarning() << "Could not start direct TCP stream server:" << m_tcpServer->errorString();
+    }
+
     setStatus(Waiting);
     startTokenRotation();
+}
+
+QString TowerServer::uniqueDownloadPath(const QString &name)
+{
+    QString baseDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (baseDir.isEmpty())
+        baseDir = QDir::homePath();
+    QDir().mkpath(baseDir);
+
+    const QString safeName = QFileInfo(name).fileName().isEmpty()
+        ? QStringLiteral("shared_file")
+        : QFileInfo(name).fileName();
+    const QFileInfo info(safeName);
+    const QString base = info.completeBaseName().isEmpty() ? safeName : info.completeBaseName();
+    const QString ext = info.suffix();
+
+    QString candidate = QDir(baseDir).filePath(safeName);
+    int counter = 1;
+    while (QFileInfo::exists(candidate) || QFileInfo::exists(candidate + QLatin1String(".obeliskpart"))) {
+        const QString numbered = ext.isEmpty()
+            ? QStringLiteral("%1 (%2)").arg(base).arg(counter)
+            : QStringLiteral("%1 (%2).%3").arg(base).arg(counter).arg(ext);
+        candidate = QDir(baseDir).filePath(numbered);
+        ++counter;
+    }
+    return candidate;
 }
 
 QString TowerServer::resolveLocalIp()
@@ -182,6 +254,42 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
         emit screenApprovalPending();
     } else if (type == QLatin1String("clipboard")) {
         emit clipboardReceived(json.value("text").toString());
+    } else if (type == QLatin1String("tcp_push_request")) {
+        if (m_tcpPort == 0) {
+            emit errorOccurred(QStringLiteral("Direct TCP transfer port is unavailable."));
+            return;
+        }
+        const QString id = json.value("transferId").toString();
+        const QString rawName = json.value("name").toString(QStringLiteral("shared_file"));
+        const QString safeName = QFileInfo(rawName).fileName().isEmpty()
+            ? QStringLiteral("shared_file")
+            : QFileInfo(rawName).fileName();
+        const qint64 size = json.value("size").toVariant().toLongLong();
+        const int batchIndex = qMax(1, json.value("batchIndex").toInt(1));
+        const int batchTotal = qMax(1, json.value("batchTotal").toInt(1));
+        if (id.isEmpty())
+            return;
+
+        const QString finalPath = uniqueDownloadPath(safeName);
+        PendingTcpTransfer pending;
+        pending.kind = TcpKind::PushFromPhone;
+        pending.id = id;
+        pending.name = QFileInfo(finalPath).fileName();
+        pending.finalPath = finalPath;
+        pending.localPath = finalPath + QLatin1String(".obeliskpart");
+        pending.totalSize = size;
+        pending.batchIndex = batchIndex;
+        pending.batchTotal = batchTotal;
+        {
+            QMutexLocker locker(&m_pendingMutex);
+            m_pendingTcp.insert(id, pending);
+        }
+
+        send({
+            {"type", "tcp_push_ready"},
+            {"transferId", id},
+            {"port", static_cast<int>(m_tcpPort)},
+        });
     } else if (type == QLatin1String("upload_ack")) {
         emit uploadFinished(json.value("name").toString(), json.value("dir").toString());
     } else if (type == QLatin1String("frame")) {
@@ -222,9 +330,9 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
         transfer.batchIndex = qMax(1, json.value("batchIndex").toInt(1));
         transfer.batchTotal = qMax(1, json.value("batchTotal").toInt(1));
         m_transfers.insert(path, transfer);
-        emit fileProgress(path, 0, size);
+        emit fileProgress(path, 0, size, 0.0);
         if (path.startsWith(QLatin1String("push://"))) {
-            emit incomingPushProgress(transfer.name, 0, size, transfer.batchIndex, transfer.batchTotal);
+            emit incomingPushProgress(transfer.name, 0, size, transfer.batchIndex, transfer.batchTotal, 0.0);
         }
     } else if (type == QLatin1String("file_chunk")) {
         const QString path = json.value("path").toString();
@@ -234,9 +342,9 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
         const QByteArray bytes = QByteArray::fromBase64(json.value("data").toString().toUtf8());
         it->buffer.append(bytes);
         it->received += bytes.size();
-        emit fileProgress(path, it->received, it->totalSize);
+        emit fileProgress(path, it->received, it->totalSize, 0.0);
         if (path.startsWith(QLatin1String("push://"))) {
-            emit incomingPushProgress(it->name, it->received, it->totalSize, it->batchIndex, it->batchTotal);
+            emit incomingPushProgress(it->name, it->received, it->totalSize, it->batchIndex, it->batchTotal, 0.0);
         }
     } else if (type == QLatin1String("file_complete")) {
         const QString path = json.value("path").toString();
@@ -260,7 +368,7 @@ void TowerServer::onSocketDisconnected()
         return;
 
     if (socket == m_activeSocket) {
-        cancelUpload();
+        cancelAllTransfers();
         m_activeSocket = nullptr;
         m_transfers.clear();
         if (!m_deviceName.isEmpty()) {
@@ -286,12 +394,44 @@ void TowerServer::startScreen() { send({{"type", "start_screen"}}); }
 void TowerServer::stopScreen() { send({{"type", "stop_screen"}}); }
 
 void TowerServer::listDir(const QString &path) { send({{"type", "list_dir"}, {"path", path}}); }
-void TowerServer::getFile(const QString &path) { send({{"type", "get_file"}, {"path", path}}); }
+
+void TowerServer::getFile(const QString &path)
+{
+    if (m_tcpPort > 0 && m_activeSocket) {
+        const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QString name = QFileInfo(path).fileName();
+        const int dot = name.lastIndexOf('.');
+        const QString ext = dot >= 0 ? name.mid(dot) : QString();
+        const QString tempPath = QDir(QDir::tempPath()).filePath(
+            QStringLiteral("obelisk_fetch_%1%2").arg(id, ext));
+
+        PendingTcpTransfer pending;
+        pending.kind = TcpKind::FetchFromPhone;
+        pending.id = id;
+        pending.remotePath = path;
+        pending.name = name;
+        pending.localPath = tempPath;
+        {
+            QMutexLocker locker(&m_pendingMutex);
+            m_pendingTcp.insert(id, pending);
+        }
+
+        send({
+            {"type", "get_file"},
+            {"path", path},
+            {"transferId", id},
+            {"tcpPort", static_cast<int>(m_tcpPort)},
+        });
+    } else {
+        send({{"type", "get_file"}, {"path", path}});
+    }
+}
+
 void TowerServer::getThumbnail(const QString &path) { send({{"type", "get_thumbnail"}, {"path", path}}); }
 
 void TowerServer::sever()
 {
-    cancelUpload();
+    cancelAllTransfers();
     if (m_activeSocket) {
         m_activeSocket->close();
         m_activeSocket = nullptr;
@@ -312,13 +452,29 @@ void TowerServer::sendClipboard(const QString &text)
     send({{"type", "clipboard"}, {"text", text}});
 }
 
+bool TowerServer::hasActiveUpload() const
+{
+    if (m_activeUploadCount.load() > 0)
+        return true;
+    QMutexLocker locker(&m_pendingMutex);
+    for (const auto &p : m_pendingTcp) {
+        if (p.kind == TcpKind::UploadToPhone)
+            return true;
+    }
+    return false;
+}
+
 void TowerServer::uploadFile(const QString &localFilePath, const QString &remoteDir, int batchIndex, int batchTotal)
 {
     if (!m_activeSocket) {
         emit errorOccurred(QStringLiteral("No phone is connected."));
         return;
     }
-    if (m_uploadingActive) {
+    if (m_tcpPort == 0) {
+        emit errorOccurred(QStringLiteral("Direct TCP transfer port is unavailable."));
+        return;
+    }
+    if (hasActiveUpload()) {
         emit errorOccurred(QStringLiteral("Another upload is already in progress."));
         return;
     }
@@ -328,80 +484,354 @@ void TowerServer::uploadFile(const QString &localFilePath, const QString &remote
         return;
     }
 
-    m_upload.file.setFileName(localFilePath);
-    if (!m_upload.file.open(QIODevice::ReadOnly)) {
-        emit errorOccurred(QStringLiteral("Could not open \"%1\": %2").arg(info.fileName(), m_upload.file.errorString()));
-        return;
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    PendingTcpTransfer pending;
+    pending.kind = TcpKind::UploadToPhone;
+    pending.id = id;
+    pending.dir = remoteDir;
+    pending.name = info.fileName();
+    pending.localPath = localFilePath;
+    pending.totalSize = info.size();
+    pending.batchIndex = qMax(1, batchIndex);
+    pending.batchTotal = qMax(1, batchTotal);
+    {
+        QMutexLocker locker(&m_pendingMutex);
+        m_pendingTcp.insert(id, pending);
     }
-
-    m_upload.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    m_upload.dir = remoteDir;
-    m_upload.name = info.fileName();
-    m_upload.totalSize = info.size();
-    m_upload.sent = 0;
-    m_upload.chunkIndex = 0;
-    m_uploadingActive = true;
 
     send({
-        {"type", "upload_meta"},
-        {"transferId", m_upload.id},
-        {"dir", m_upload.dir},
-        {"name", m_upload.name},
-        {"size", m_upload.totalSize},
-        {"batchIndex", qMax(1, batchIndex)},
-        {"batchTotal", qMax(1, batchTotal)},
+        {"type", "tcp_upload_offer"},
+        {"transferId", id},
+        {"port", static_cast<int>(m_tcpPort)},
+        {"dir", pending.dir},
+        {"name", pending.name},
+        {"size", pending.totalSize},
+        {"batchIndex", pending.batchIndex},
+        {"batchTotal", pending.batchTotal},
     });
-    emit uploadProgress(m_upload.name, 0, m_upload.totalSize);
-    m_uploadTimer->start();
+    emit uploadProgress(pending.name, 0, pending.totalSize, 0.0);
 }
 
-void TowerServer::pumpUpload()
+void TowerServer::onRawTcpConnection(qintptr socketDescriptor)
 {
-    if (!m_uploadingActive || !m_activeSocket) {
-        cancelUpload();
-        return;
-    }
-    if (m_activeSocket->bytesToWrite() > kMaxUploadBufferedBytes)
-        return;
-
-    const QByteArray chunk = m_upload.file.read(kUploadChunkSize);
-    if (!chunk.isEmpty()) {
-        send({
-            {"type", "upload_chunk"},
-            {"transferId", m_upload.id},
-            {"index", m_upload.chunkIndex++},
-            {"data", QString::fromLatin1(chunk.toBase64())},
-        });
-        m_upload.sent += chunk.size();
-        emit uploadProgress(m_upload.name, m_upload.sent, m_upload.totalSize);
+    if (!m_activeSocket) {
+        QTcpSocket tmp;
+        if (tmp.setSocketDescriptor(socketDescriptor))
+            tmp.abort();
         return;
     }
 
-    if (m_upload.file.atEnd()) {
-        const QString id = m_upload.id;
-        m_uploadTimer->stop();
-        m_upload.file.close();
-        m_uploadingActive = false;
-        send({{"type", "upload_complete"}, {"transferId", id}});
+    auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+    QThread *worker = QThread::create([this, socketDescriptor, cancelFlag]() {
+        runTcpWorker(socketDescriptor, cancelFlag);
+    });
+    m_tcpWorkers.append({worker, cancelFlag});
+
+    connect(worker, &QThread::finished, this, [this, worker]() {
+        for (int i = 0; i < m_tcpWorkers.size(); ++i) {
+            if (m_tcpWorkers[i].thread == worker) {
+                m_tcpWorkers.removeAt(i);
+                break;
+            }
+        }
+        worker->deleteLater();
+    }, Qt::QueuedConnection);
+
+    worker->start();
+}
+
+void TowerServer::runTcpWorker(qintptr socketDescriptor, std::shared_ptr<std::atomic<bool>> cancelFlag)
+{
+    QTcpSocket socket;
+    if (!socket.setSocketDescriptor(socketDescriptor))
+        return;
+
+    // Intentionally leave all kernel TCP buffer sizes (SO_RCVBUF/SO_SNDBUF) and
+    // TCP_NODELAY untouched so Linux auto-tuning scales up to its native 4-6 MB window.
+
+    QByteArray handshakeBuf;
+    QElapsedTimer handshakeTimer;
+    handshakeTimer.start();
+    int nl = -1;
+    while (nl < 0) {
+        if (cancelFlag->load() || handshakeTimer.elapsed() > kHandshakeTimeoutMs) {
+            socket.abort();
+            return;
+        }
+        if (socket.bytesAvailable() > 0) {
+            handshakeBuf.append(socket.readAll());
+            nl = handshakeBuf.indexOf('\n');
+            if (nl < 0 && handshakeBuf.size() > kMaxHandshakeBytes) {
+                socket.abort();
+                return;
+            }
+            if (nl >= 0)
+                break;
+        }
+        if (socket.state() != QAbstractSocket::ConnectedState && socket.bytesAvailable() == 0) {
+            socket.abort();
+            return;
+        }
+        socket.waitForReadyRead(250);
+    }
+
+    const QString id = QString::fromUtf8(handshakeBuf.left(nl)).trimmed();
+    const QByteArray trailing = handshakeBuf.mid(nl + 1);
+    handshakeBuf.clear();
+
+    PendingTcpTransfer info;
+    {
+        QMutexLocker locker(&m_pendingMutex);
+        auto it = m_pendingTcp.find(id);
+        if (it == m_pendingTcp.end() || cancelFlag->load()) {
+            socket.abort();
+            return;
+        }
+        info = it.value();
+        m_pendingTcp.erase(it);
+    }
+
+    QByteArray buf(kTcpChunkSize, Qt::Uninitialized);
+    QElapsedTimer speedTimer;
+    speedTimer.start();
+    qint64 transferred = 0;
+    qint64 lastEmitMs = 0;
+    qint64 lastEmitBytes = 0;
+    double smoothedBytesPerSec = 0.0;
+
+    auto emitProgress = [&](bool force) {
+        const qint64 elapsedMs = speedTimer.elapsed();
+        const qint64 dtMs = elapsedMs - lastEmitMs;
+        if (!force && dtMs < kProgressEmitIntervalMs)
+            return;
+
+        if (dtMs >= 10) {
+            const double instBps = (static_cast<double>(transferred - lastEmitBytes) * 1000.0)
+                                   / static_cast<double>(dtMs);
+            smoothedBytesPerSec = smoothedBytesPerSec > 0.0
+                ? (smoothedBytesPerSec * 0.65 + instBps * 0.35)
+                : instBps;
+            lastEmitMs = elapsedMs;
+            lastEmitBytes = transferred;
+        }
+
+        const qint64 sentNow = transferred;
+        const double bpsNow = smoothedBytesPerSec;
+        QMetaObject::invokeMethod(this, [this, info, sentNow, bpsNow]() {
+            switch (info.kind) {
+            case TcpKind::UploadToPhone:
+                emit uploadProgress(info.name, sentNow, info.totalSize, bpsNow);
+                break;
+            case TcpKind::PushFromPhone:
+                emit incomingPushProgress(info.name, sentNow, info.totalSize,
+                                          info.batchIndex, info.batchTotal, bpsNow);
+                break;
+            case TcpKind::FetchFromPhone:
+                emit fileProgress(info.remotePath, sentNow, info.totalSize, bpsNow);
+                break;
+            }
+        }, Qt::QueuedConnection);
+    };
+
+    auto postError = [&](const QString &msg) {
+        if (cancelFlag->load())
+            return;
+        QMetaObject::invokeMethod(this, [this, msg]() {
+            emit errorOccurred(msg);
+        }, Qt::QueuedConnection);
+    };
+
+    if (info.kind == TcpKind::UploadToPhone) {
+        struct ActiveUploadGuard {
+            std::atomic<int> &counter;
+            explicit ActiveUploadGuard(std::atomic<int> &c) : counter(c) { counter.fetch_add(1); }
+            ~ActiveUploadGuard() { counter.fetch_sub(1); }
+        } guard(m_activeUploadCount);
+
+        QFile file(info.localPath);
+        if (!file.open(QIODevice::ReadOnly)) {
+            socket.abort();
+            postError(QStringLiteral("Could not open \"%1\": %2").arg(info.name, file.errorString()));
+            return;
+        }
+
+        emitProgress(true);
+        while (!file.atEnd()) {
+            if (cancelFlag->load() || socket.state() != QAbstractSocket::ConnectedState) {
+                socket.abort();
+                postError(QStringLiteral("Transfer interrupted for \"%1\".").arg(info.name));
+                return;
+            }
+
+            const qint64 n = file.read(buf.data(), buf.size());
+            if (n < 0) {
+                socket.abort();
+                postError(QStringLiteral("Read error during upload: %1").arg(file.errorString()));
+                return;
+            }
+            if (n == 0)
+                break;
+
+            qint64 off = 0;
+            while (off < n) {
+                const qint64 w = socket.write(buf.constData() + off, n - off);
+                if (w < 0) {
+                    socket.abort();
+                    postError(QStringLiteral("Send error during upload: %1").arg(socket.errorString()));
+                    return;
+                }
+                off += w;
+            }
+
+            transferred += n;
+            while (socket.bytesToWrite() >= kMaxTcpBufferedBytes) {
+                if (cancelFlag->load() || socket.state() != QAbstractSocket::ConnectedState) {
+                    socket.abort();
+                    postError(QStringLiteral("Transfer interrupted for \"%1\".").arg(info.name));
+                    return;
+                }
+                socket.waitForBytesWritten(250);
+            }
+            emitProgress(false);
+        }
+
+        while (socket.bytesToWrite() > 0 && socket.state() == QAbstractSocket::ConnectedState) {
+            if (cancelFlag->load()) {
+                socket.abort();
+                return;
+            }
+            socket.waitForBytesWritten(250);
+        }
+
+        emitProgress(true);
+        const double sec = qMax(0.001, speedTimer.elapsed() / 1000.0);
+        const double mb = transferred / (1024.0 * 1024.0);
+        qInfo().noquote() << QStringLiteral("TCP upload finished: %1 (%2 MB in %3 s, %4 MB/s)")
+                                 .arg(info.name)
+                                 .arg(mb, 0, 'f', 1)
+                                 .arg(sec, 0, 'f', 2)
+                                 .arg(mb / sec, 0, 'f', 1);
+
+        file.close();
+        socket.disconnectFromHost();
+        if (socket.state() != QAbstractSocket::UnconnectedState)
+            socket.waitForDisconnected(5000);
+        return;
+    }
+
+    // Incoming stream (PushFromPhone or FetchFromPhone)
+    QFile file(info.localPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        socket.abort();
+        postError(QStringLiteral("Could not create \"%1\": %2").arg(info.name, file.errorString()));
+        return;
+    }
+
+    if (!trailing.isEmpty()) {
+        if (file.write(trailing) != trailing.size()) {
+            file.close();
+            QFile::remove(info.localPath);
+            socket.abort();
+            postError(QStringLiteral("Write failed for \"%1\": %2").arg(info.name, file.errorString()));
+            return;
+        }
+        transferred += trailing.size();
+    }
+    emitProgress(true);
+
+    while (true) {
+        while (socket.bytesAvailable() > 0) {
+            const qint64 n = socket.read(buf.data(), buf.size());
+            if (n <= 0)
+                break;
+            if (file.write(buf.constData(), n) != n) {
+                file.close();
+                QFile::remove(info.localPath);
+                socket.abort();
+                postError(QStringLiteral("Write failed for \"%1\": %2").arg(info.name, file.errorString()));
+                return;
+            }
+            transferred += n;
+            emitProgress(false);
+        }
+
+        if (cancelFlag->load()) {
+            file.close();
+            QFile::remove(info.localPath);
+            socket.abort();
+            return;
+        }
+        if (socket.state() != QAbstractSocket::ConnectedState)
+            break;
+        socket.waitForReadyRead(250);
+    }
+
+    // Final drain after disconnect
+    while (socket.bytesAvailable() > 0) {
+        const qint64 n = socket.read(buf.data(), buf.size());
+        if (n <= 0)
+            break;
+        if (file.write(buf.constData(), n) != n) {
+            file.close();
+            QFile::remove(info.localPath);
+            postError(QStringLiteral("Write failed for \"%1\": %2").arg(info.name, file.errorString()));
+            return;
+        }
+        transferred += n;
+    }
+
+    file.flush();
+    file.close();
+
+    const bool complete = !cancelFlag->load() && (info.totalSize <= 0 || transferred >= info.totalSize);
+    if (!complete) {
+        QFile::remove(info.localPath);
+        postError(QStringLiteral("Transfer interrupted for \"%1\".").arg(info.name));
+        return;
+    }
+
+    emitProgress(true);
+    const double sec = qMax(0.001, speedTimer.elapsed() / 1000.0);
+    const double mb = transferred / (1024.0 * 1024.0);
+    qInfo().noquote() << QStringLiteral("TCP receive finished: %1 (%2 MB in %3 s, %4 MB/s)")
+                             .arg(info.name)
+                             .arg(mb, 0, 'f', 1)
+                             .arg(sec, 0, 'f', 2)
+                             .arg(mb / sec, 0, 'f', 1);
+
+    if (info.kind == TcpKind::PushFromPhone) {
+        if (QFile::rename(info.localPath, info.finalPath)) {
+            const QString savedName = QFileInfo(info.finalPath).fileName();
+            QMetaObject::invokeMethod(this, [this, info, savedName]() {
+                send({
+                    {"type", "tcp_push_ack"},
+                    {"transferId", info.id},
+                    {"name", savedName},
+                });
+                emit tcpPushFinished(savedName, info.finalPath, info.batchIndex, info.batchTotal);
+            }, Qt::QueuedConnection);
+        } else {
+            QFile::remove(info.localPath);
+            postError(QStringLiteral("Could not finalize \"%1\" in Downloads.").arg(info.name));
+        }
     } else {
-        const QString err = m_upload.file.errorString();
-        cancelUpload();
-        emit errorOccurred(QStringLiteral("Read error during upload: %1").arg(err));
+        const qint64 finalBytes = transferred;
+        QMetaObject::invokeMethod(this, [this, info, finalBytes]() {
+            emit fileTransferComplete(info.remotePath, info.name, finalBytes, info.localPath);
+        }, Qt::QueuedConnection);
     }
 }
 
-void TowerServer::cancelUpload()
+void TowerServer::cancelAllTransfers()
 {
-    m_uploadTimer->stop();
-    if (m_upload.file.isOpen())
-        m_upload.file.close();
-    m_uploadingActive = false;
-    m_upload.id.clear();
-    m_upload.dir.clear();
-    m_upload.name.clear();
-    m_upload.totalSize = 0;
-    m_upload.sent = 0;
-    m_upload.chunkIndex = 0;
+    {
+        QMutexLocker locker(&m_pendingMutex);
+        m_pendingTcp.clear();
+    }
+    for (const auto &w : m_tcpWorkers) {
+        if (w.cancelFlag)
+            w.cancelFlag->store(true);
+    }
 }
 
 void TowerServer::forgetTrustedDevice()

@@ -62,6 +62,11 @@ object Protocol {
     const val UPLOAD_COMPLETE = "upload_complete"
     const val UPLOAD_ACK = "upload_ack"
 
+    const val TCP_UPLOAD_OFFER = "tcp_upload_offer"
+    const val TCP_PUSH_REQUEST = "tcp_push_request"
+    const val TCP_PUSH_READY = "tcp_push_ready"
+    const val TCP_PUSH_ACK = "tcp_push_ack"
+
     const val ERROR = "error"
     const val PING = "ping"
     const val PONG = "pong"

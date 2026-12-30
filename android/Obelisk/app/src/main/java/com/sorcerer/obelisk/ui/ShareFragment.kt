@@ -205,17 +205,20 @@ class ShareFragment : Fragment() {
         val count = if (p.totalFiles > 1) " ${p.currentIndex}/${p.totalFiles}" else ""
         b.transferTitleText.text = "$verb$count \u00B7 ${p.fileName}"
 
+        val speedStr = FileManagerHandler.formatSpeed(p.speedBytesPerSec)
+        val speedPrefix = if (speedStr.isNotEmpty()) "$speedStr \u00B7 " else ""
+
         if (p.totalBytes > 0L) {
             val pct = ((p.bytesDone * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
             b.transferProgressBar.isIndeterminate = false
             b.transferProgressBar.progress = pct
             b.transferPercentText.text = "$pct%"
             b.transferDetailText.text =
-                "${FileManagerHandler.formatBytes(p.bytesDone)} / ${FileManagerHandler.formatBytes(p.totalBytes)}"
+                "$speedPrefix${FileManagerHandler.formatBytes(p.bytesDone)} / ${FileManagerHandler.formatBytes(p.totalBytes)}"
         } else {
             b.transferProgressBar.isIndeterminate = true
             b.transferPercentText.text = "\u2026"
-            b.transferDetailText.text = FileManagerHandler.formatBytes(p.bytesDone)
+            b.transferDetailText.text = "$speedPrefix${FileManagerHandler.formatBytes(p.bytesDone)}"
         }
     }
 

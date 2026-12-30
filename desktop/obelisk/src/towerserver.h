@@ -4,9 +4,18 @@
 #include <QQmlEngine>
 #include <QWebSocketServer>
 #include <QWebSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QFile>
+#include <QHash>
+#include <QList>
+#include <QMutex>
+#include <QThread>
+#include <atomic>
+#include <memory>
 
 /// The PC side is always the WebSocket SERVER. The phone dials in after
 /// scanning a rotating QR "sigil" containing {ip, port, token}. Only one
@@ -52,7 +61,10 @@ public:
     bool hasTrustedDevice() const { return !m_trustedKey.isEmpty(); }
 
     static constexpr quint16 kPort = 53211;
+    static constexpr quint16 kTcpPort = 53212;
     static constexpr int kTokenLifetimeMs = 20000; // matches tokenLifetime in tower_server.dart
+
+    static QString uniqueDownloadPath(const QString &name);
 
 public slots:
     /// Opens the WebSocket server and starts the rotating-sigil timer.
@@ -89,8 +101,9 @@ signals:
     void trustedDeviceChanged();
     void screenApprovalPending();
     void clipboardReceived(const QString &text);
-    void incomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal);
-    void uploadProgress(const QString &name, qint64 sent, qint64 total);
+    void incomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal, double bytesPerSec);
+    void tcpPushFinished(const QString &name, const QString &savedPath, int batchIndex, int batchTotal);
+    void uploadProgress(const QString &name, qint64 sent, qint64 total, double bytesPerSec);
     void uploadFinished(const QString &name, const QString &dir);
 
     /// One JPEG frame of the mirrored screen. width/height are the
@@ -115,12 +128,15 @@ signals:
     /// FileManagerController is what turns this into FileEntryModel rows.
     void dirListingReceived(const QString &path, const QVariantList &entries);
 
-    /// Fires once per file_meta (received=0) and once per file_chunk.
-    void fileProgress(const QString &path, qint64 received, qint64 total);
+    /// Fires once per file_meta (received=0) and once per file_chunk or throttled TCP chunk.
+    void fileProgress(const QString &path, qint64 received, qint64 total, double bytesPerSec);
 
-    /// Fires once the matching file_complete arrives, with the fully
-    /// reassembled bytes — see the m_transfers reassembly buffer.
+    /// Fires once the matching file_complete arrives (legacy WS fallback),
+    /// with the fully reassembled bytes.
     void fileDataReceived(const QString &path, const QString &name, qint64 size, const QByteArray &bytes);
+
+    /// Fires once a direct TCP get_file stream completes and is flushed to tempFilePath.
+    void fileTransferComplete(const QString &path, const QString &name, qint64 size, const QString &tempFilePath);
 
     void thumbnailReceived(const QString &path, const QByteArray &imageBytes);
 
@@ -131,18 +147,42 @@ private slots:
     void onTextMessageReceived(const QString &message);
     void onBinaryMessageReceived(const QByteArray &message);
     void onSocketDisconnected();
+    void onRawTcpConnection(qintptr socketDescriptor);
 
 private:
+    enum class TcpKind { UploadToPhone, PushFromPhone, FetchFromPhone };
+
+    struct PendingTcpTransfer {
+        TcpKind kind = TcpKind::UploadToPhone;
+        QString id;
+        QString remotePath;
+        QString dir;
+        QString name;
+        QString localPath;
+        QString finalPath;
+        qint64 totalSize = 0;
+        int batchIndex = 1;
+        int batchTotal = 1;
+    };
+
+    struct WorkerHandle {
+        QThread *thread = nullptr;
+        std::shared_ptr<std::atomic<bool>> cancelFlag;
+    };
+
     void startTokenRotation();
     void rotateToken();
     void handleMessage(QWebSocket *socket, const QJsonObject &json);
     void send(const QJsonObject &message);
     void setStatus(Status status);
-    void pumpUpload();
-    void cancelUpload();
+    void runTcpWorker(qintptr socketDescriptor, std::shared_ptr<std::atomic<bool>> cancelFlag);
+    void cancelAllTransfers();
+    bool hasActiveUpload() const;
     static QString resolveLocalIp();
 
     QWebSocketServer *m_server = nullptr;
+    QTcpServer *m_tcpServer = nullptr;
+    quint16 m_tcpPort = 0;
     QWebSocket *m_activeSocket = nullptr;
     QTimer *m_tokenTimer = nullptr;
 
@@ -154,8 +194,7 @@ private:
     QString m_trustedDevice;
     Status m_status = Waiting;
 
-    /// Tracks one chunked file transfer in progress, keyed by remote path —
-    /// direct port of _InFlightTransfer in tower_server.dart.
+    /// Legacy WS chunked file transfer fallback, keyed by remote path.
     struct InFlightTransfer {
         QString name;
         qint64 totalSize = 0;
@@ -166,16 +205,8 @@ private:
     };
     QHash<QString, InFlightTransfer> m_transfers;
 
-    struct OutgoingUpload {
-        QString id;
-        QString dir;
-        QString name;
-        qint64 totalSize = 0;
-        qint64 sent = 0;
-        int chunkIndex = 0;
-        QFile file;
-    };
-    OutgoingUpload m_upload;
-    QTimer *m_uploadTimer = nullptr;
-    bool m_uploadingActive = false;
+    mutable QMutex m_pendingMutex;
+    QHash<QString, PendingTcpTransfer> m_pendingTcp;
+    QList<WorkerHandle> m_tcpWorkers;
+    std::atomic<int> m_activeUploadCount{0};
 };

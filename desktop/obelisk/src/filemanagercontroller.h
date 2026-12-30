@@ -30,6 +30,7 @@ class FileManagerController : public QObject
     Q_PROPERTY(bool transferOutgoing READ transferOutgoing NOTIFY transferStateChanged)
     Q_PROPERTY(QString transferFileName READ transferFileName NOTIFY transferStateChanged)
     Q_PROPERTY(double transferProgress READ transferProgress NOTIFY transferStateChanged)
+    Q_PROPERTY(QString transferSpeedText READ transferSpeedText NOTIFY transferStateChanged)
     Q_PROPERTY(int transferIndex READ transferIndex NOTIFY transferStateChanged)
     Q_PROPERTY(int transferTotal READ transferTotal NOTIFY transferStateChanged)
     Q_PROPERTY(QString transferToastText READ transferToastText NOTIFY transferToastChanged)
@@ -48,6 +49,7 @@ public:
     bool transferOutgoing() const { return m_transferOutgoing; }
     QString transferFileName() const { return m_transferFileName; }
     double transferProgress() const { return m_transferProgress; }
+    QString transferSpeedText() const { return m_transferSpeedText; }
     int transferIndex() const { return m_transferIndex; }
     int transferTotal() const { return m_transferTotal; }
     QString transferToastText() const { return m_transferToastText; }
@@ -92,11 +94,13 @@ signals:
 
 private slots:
     void onDirListingReceived(const QString &path, const QVariantList &entries);
-    void onFileProgress(const QString &path, qint64 received, qint64 total);
+    void onFileProgress(const QString &path, qint64 received, qint64 total, double bytesPerSec);
     void onFileDataReceived(const QString &path, const QString &name, qint64 size, const QByteArray &bytes);
+    void onFileTransferComplete(const QString &path, const QString &name, qint64 size, const QString &tempFilePath);
     void onThumbnailReceived(const QString &path, const QByteArray &imageBytes);
-    void onIncomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal);
-    void onUploadProgress(const QString &name, qint64 sent, qint64 total);
+    void onIncomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal, double bytesPerSec);
+    void onTcpPushFinished(const QString &name, const QString &savedPath, int batchIndex, int batchTotal);
+    void onUploadProgress(const QString &name, qint64 sent, qint64 total, double bytesPerSec);
     void onUploadFinished(const QString &name, const QString &dir);
     void onErrorOccurred(const QString &message);
 
@@ -104,7 +108,7 @@ private:
     QString fullPathFor(const QString &name) const;
     void uploadLocalPaths(const QStringList &paths);
     void startNextUpload();
-    void setTransferState(bool active, bool outgoing, const QString &fileName, double progress, int index, int total);
+    void setTransferState(bool active, bool outgoing, const QString &fileName, double progress, int index, int total, double bytesPerSec = 0.0);
     void showTransferToast(const QString &text, bool canOpenDownloads);
     QString uniqueDownloadPath(const QString &name) const;
     void preview(const QString &fullPath, const QString &name);
@@ -112,8 +116,11 @@ private:
     void setLoading(bool loading);
     static QString extensionOf(const QString &name);
     static QString formatSize(qint64 bytes);
+    static QString formatSpeed(double bytesPerSec);
     void showPreviewFor(const QString &name, const QByteArray &bytes);
+    void showPreviewForFile(const QString &name, const QString &filePath);
     void openWithSystemDefault(const QString &name, const QByteArray &bytes);
+    void openFileWithSystemDefault(const QString &name, const QString &filePath);
 
     TowerServer *m_server = nullptr;
     FileEntryModel *m_model = nullptr;
@@ -131,6 +138,7 @@ private:
     bool m_transferOutgoing = false;
     QString m_transferFileName;
     double m_transferProgress = 0.0;
+    QString m_transferSpeedText;
     int m_transferIndex = 1;
     int m_transferTotal = 1;
     int m_incomingBatchIndex = 1;

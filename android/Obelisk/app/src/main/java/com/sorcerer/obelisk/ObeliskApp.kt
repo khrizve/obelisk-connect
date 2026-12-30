@@ -21,7 +21,8 @@ data class TransferProgress(
     val bytesDone: Long,
     val totalBytes: Long,
     val currentIndex: Int,
-    val totalFiles: Int
+    val totalFiles: Int,
+    val speedBytesPerSec: Long = 0L
 )
 
 data class TransferRecord(
@@ -46,6 +47,9 @@ object ObeliskState {
 
     private val _connectedHost = MutableStateFlow<String?>(null)
     val connectedHost: StateFlow<String?> = _connectedHost
+
+    private val _connectedIp = MutableStateFlow<String?>(null)
+    val connectedIp: StateFlow<String?> = _connectedIp
 
     private val _connectedSinceMs = MutableStateFlow<Long?>(null)
     val connectedSinceMs: StateFlow<Long?> = _connectedSinceMs
@@ -76,6 +80,10 @@ object ObeliskState {
 
     fun setHost(host: String?) {
         _connectedHost.value = host
+    }
+
+    fun setIp(ip: String?) {
+        _connectedIp.value = ip
     }
 
     fun setConnectedSince(epochMs: Long?) {
