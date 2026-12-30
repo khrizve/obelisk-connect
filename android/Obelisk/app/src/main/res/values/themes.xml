@@ -12,15 +12,4 @@
         <item name="android:statusBarColor">@color/rune_void</item>
         <item name="android:navigationBarColor">@color/rune_void</item>
     </style>
-
-    <style name="Obelisk.BottomNav.LabelActive" parent="TextAppearance.MaterialComponents.Caption">
-        <item name="android:textSize">11sp</item>
-        <item name="android:textStyle">bold</item>
-        <item name="android:letterSpacing">0.03</item>
-    </style>
-
-    <style name="Obelisk.BottomNav.LabelInactive" parent="TextAppearance.MaterialComponents.Caption">
-        <item name="android:textSize">11sp</item>
-        <item name="android:letterSpacing">0.03</item>
-    </style>
 </resources>

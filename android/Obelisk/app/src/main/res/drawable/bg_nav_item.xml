@@ -1,34 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:inset="6dp">
-    <ripple android:color="#267B5CFA">
-        <item android:id="@android:id/mask">
-            <shape android:shape="rectangle">
-                <corners android:radius="20dp" />
-                <solid android:color="@android:color/white" />
-            </shape>
-        </item>
-        <item>
-            <selector>
-                <item android:state_checked="true">
-                    <shape android:shape="rectangle">
-                        <corners android:radius="20dp" />
-                        <solid android:color="@color/rune_arcane_pill" />
-                    </shape>
-                </item>
-                <item android:state_selected="true">
-                    <shape android:shape="rectangle">
-                        <corners android:radius="20dp" />
-                        <solid android:color="@color/rune_arcane_pill" />
-                    </shape>
-                </item>
-                <item>
-                    <shape android:shape="rectangle">
-                        <corners android:radius="20dp" />
-                        <solid android:color="@android:color/transparent" />
-                    </shape>
-                </item>
-            </selector>
-        </item>
-    </ripple>
-</inset>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#267B5CFA">
+    <item android:id="@android:id/mask">
+        <shape android:shape="rectangle">
+            <corners android:radius="20dp" />
+            <solid android:color="@android:color/white" />
+        </shape>
+    </item>
+    <item>
+        <selector>
+            <item android:state_selected="true">
+                <shape android:shape="rectangle">
+                    <corners android:radius="20dp" />
+                    <solid android:color="@color/rune_arcane_pill" />
+                </shape>
+            </item>
+            <item>
+                <shape android:shape="rectangle">
+                    <corners android:radius="20dp" />
+                    <solid android:color="@android:color/transparent" />
+                </shape>
+            </item>
+        </selector>
+    </item>
+</ripple>

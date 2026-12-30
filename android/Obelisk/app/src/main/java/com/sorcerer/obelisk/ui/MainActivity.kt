@@ -1,13 +1,19 @@
 package com.sorcerer.obelisk.ui
 
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.os.Bundle
+import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
+import androidx.core.widget.ImageViewCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -40,16 +46,11 @@ class MainActivity : AppCompatActivity() {
         activeTabId = savedInstanceState?.getInt(KEY_ACTIVE_TAB, R.id.nav_link) ?: R.id.nav_link
         ensureInitialFragments()
 
-        binding.bottomNav.setOnItemSelectedListener { item ->
-            showFragmentForTab(item.itemId)
-            true
-        }
+        binding.navLink.setOnClickListener { selectTab(R.id.nav_link) }
+        binding.navWhispers.setOnClickListener { selectTab(R.id.nav_whispers) }
+        binding.navRites.setOnClickListener { selectTab(R.id.nav_rites) }
 
-        if (binding.bottomNav.selectedItemId != activeTabId) {
-            binding.bottomNav.selectedItemId = activeTabId
-        } else {
-            showFragmentForTab(activeTabId)
-        }
+        showFragmentForTab(activeTabId)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -73,39 +74,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun selectTab(itemId: Int) {
-        if (binding.bottomNav.selectedItemId != itemId) {
-            binding.bottomNav.selectedItemId = itemId
-        } else {
-            showFragmentForTab(itemId)
-        }
+        showFragmentForTab(itemId)
     }
 
     fun refreshNavBadges() {
         val missing = PermissionChecks.missingRitesCount(this)
-        val badge = if (missing > 0) {
-            binding.bottomNav.getOrCreateBadge(R.id.nav_rites).apply {
-                backgroundColor = ContextCompat.getColor(this@MainActivity, R.color.rune_blood)
-                clearNumber()
-                isVisible = true
-            }
-        } else {
-            binding.bottomNav.getBadge(R.id.nav_rites)?.let { it.isVisible = false }
-            null
-        }
-        badge?.verticalOffset = (4 * resources.displayMetrics.density).toInt()
+        binding.navRitesBadge.visibility = if (missing > 0) View.VISIBLE else View.GONE
     }
 
     private fun updateLinkBadge(connected: Boolean) {
-        if (connected) {
-            binding.bottomNav.getOrCreateBadge(R.id.nav_link).apply {
-                backgroundColor = ContextCompat.getColor(this@MainActivity, R.color.rune_success)
-                clearNumber()
-                verticalOffset = (4 * resources.displayMetrics.density).toInt()
-                isVisible = true
-            }
-        } else {
-            binding.bottomNav.getBadge(R.id.nav_link)?.isVisible = false
-        }
+        binding.navLinkBadge.visibility = if (connected) View.VISIBLE else View.GONE
     }
 
     private fun applySystemBarInsets() {
@@ -166,5 +144,52 @@ class MainActivity : AppCompatActivity() {
                 if (fragment === target) show(fragment) else hide(fragment)
             }
         }.commit()
+
+        updateTabVisuals(activeTabId)
+    }
+
+    private fun updateTabVisuals(selectedId: Int) {
+        val activeColor = ContextCompat.getColor(this, R.color.rune_gold_bright)
+        val inactiveColor = ContextCompat.getColor(this, R.color.rune_text_muted)
+
+        applyTabState(
+            binding.navLink,
+            binding.navLinkIcon,
+            binding.navLinkLabel,
+            selectedId == R.id.nav_link,
+            activeColor,
+            inactiveColor
+        )
+        applyTabState(
+            binding.navWhispers,
+            binding.navWhispersIcon,
+            binding.navWhispersLabel,
+            selectedId == R.id.nav_whispers,
+            activeColor,
+            inactiveColor
+        )
+        applyTabState(
+            binding.navRites,
+            binding.navRitesIcon,
+            binding.navRitesLabel,
+            selectedId == R.id.nav_rites,
+            activeColor,
+            inactiveColor
+        )
+    }
+
+    private fun applyTabState(
+        tab: View,
+        icon: ImageView,
+        label: TextView,
+        selected: Boolean,
+        activeColor: Int,
+        inactiveColor: Int
+    ) {
+        tab.isSelected = selected
+        val color = if (selected) activeColor else inactiveColor
+        ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(color))
+        label.setTextColor(color)
+        label.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
     }
 }
