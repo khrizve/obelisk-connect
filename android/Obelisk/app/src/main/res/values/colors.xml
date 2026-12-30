@@ -14,4 +14,8 @@
     <color name="rune_text_primary">#EDE6F5</color>
     <color name="rune_text_muted">#9A8FB5</color>
     <color name="rune_success">#4FA678</color>
+    <color name="rune_abyss_bar">#EE14121F</color>
+    <color name="rune_arcane_pill">#337B5CFA</color>
+    <color name="rune_blood_soft">#26B2273A</color>
+    <color name="rune_blood_border">#66B2273A</color>
 </resources>
