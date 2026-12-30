@@ -3,9 +3,9 @@ import QtQuick.Controls
 import QtQuick.Window
 import Obelisk
 
-// Port of lib/screens/home_screen.dart. All four chambers (Pairing Sigil,
-// Screen, Calling, Notifications, File Manager) are wired up — see the
-// README for known simplifications versus the Flutter original.
+// Port of lib/screens/home_screen.dart. All chambers (Pairing Sigil,
+// Screen, Calling, Notifications, File Manager) are wired up, with
+// multi-tab support so multiple chambers can stay open side by side.
 ApplicationWindow {
     id: window
     width: 1180
@@ -17,8 +17,59 @@ ApplicationWindow {
     color: Theme.voidColor
 
     property bool navOpen: false
-    // "pairing" | "screen" | "calling" (future: "notifications" | "files")
+    // "pairing" | "screen" | "calling" | "notifications" | "files"
     property string activeChamber: "pairing"
+    property var openTabs: []
+
+    function chamberMeta(id) {
+        switch (id) {
+        case "screen":
+            return { glyph: "\uD83D\uDCF1", label: "Screen" };
+        case "calling":
+            return { glyph: "\u260E", label: "Calling" };
+        case "notifications":
+            return { glyph: "\uD83D\uDD14", label: "Notifications" };
+        case "files":
+            return { glyph: "\uD83D\uDCC1", label: "File Manager" };
+        default:
+            return { glyph: "\u25A3", label: "Pairing Sigil" };
+        }
+    }
+
+    function isTabOpen(id) {
+        return window.openTabs.indexOf(id) !== -1;
+    }
+
+    function openChamber(id) {
+        if (id === "pairing") {
+            window.activeChamber = "pairing";
+            return;
+        }
+        if (!window.isTabOpen(id)) {
+            window.openTabs = window.openTabs.concat([id]);
+        }
+        window.activeChamber = id;
+    }
+
+    function closeChamber(id) {
+        const idx = window.openTabs.indexOf(id);
+        if (idx === -1) return;
+
+        if (id === "screen" && screenTab.mirroring) {
+            screenTab.toggle();
+        }
+
+        const next = window.openTabs.filter(function(t) { return t !== id; });
+        window.openTabs = next;
+
+        if (window.activeChamber === id) {
+            if (next.length > 0) {
+                window.activeChamber = next[Math.min(idx, next.length - 1)];
+            } else {
+                window.activeChamber = "pairing";
+            }
+        }
+    }
 
     header: Rectangle {
         height: 56
@@ -97,80 +148,211 @@ ApplicationWindow {
         Row {
             anchors.fill: parent
 
-            Item {
+            Column {
                 width: parent.width - navPanel.width
                 height: parent.height
+                spacing: 0
 
-                QrPanel {
-                    anchors.fill: parent
-                    visible: window.activeChamber === "pairing"
+                // --- Shared multi-tab strip -----------------------------
+                Rectangle {
+                    id: tabStrip
+                    visible: window.openTabs.length > 0
+                    width: parent.width
+                    height: visible ? 58 : 0
+                    color: Theme.abyss
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: Qt.rgba(Theme.panelBorder.r, Theme.panelBorder.g, Theme.panelBorder.b, 0.5)
+                    }
+
+                    Rectangle {
+                        id: pairingPill
+                        anchors.left: parent.left
+                        anchors.leftMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 38
+                        height: 38
+                        radius: 10
+                        color: window.activeChamber === "pairing"
+                               ? Theme.arcane
+                               : (pairingMouse.containsMouse ? Theme.panelAlt : Theme.panel)
+                        border.width: window.activeChamber === "pairing" ? 0 : 1
+                        border.color: Qt.rgba(Theme.panelBorder.r, Theme.panelBorder.g, Theme.panelBorder.b, 0.6)
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\u25A3"
+                            font.pixelSize: 15
+                            color: window.activeChamber === "pairing" ? "white" : Theme.gold
+                        }
+
+                        MouseArea {
+                            id: pairingMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: window.activeChamber = "pairing"
+                        }
+
+                        ToolTip.visible: pairingMouse.containsMouse
+                        ToolTip.text: "Pairing Sigil"
+                        ToolTip.delay: 400
+                    }
+
+                    Rectangle {
+                        id: stripDivider
+                        anchors.left: pairingPill.right
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 1
+                        height: 24
+                        color: Qt.rgba(Theme.panelBorder.r, Theme.panelBorder.g, Theme.panelBorder.b, 0.5)
+                    }
+
+                    Flickable {
+                        anchors.left: stripDivider.right
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 38
+                        clip: true
+                        contentWidth: tabsRow.implicitWidth
+                        contentHeight: height
+                        boundsBehavior: Flickable.StopAtBounds
+
+                        Row {
+                            id: tabsRow
+                            spacing: 8
+                            height: parent.height
+
+                            Repeater {
+                                model: window.openTabs
+
+                                delegate: Rectangle {
+                                    id: tabItem
+                                    required property string modelData
+                                    readonly property bool isActive: window.activeChamber === modelData
+                                    readonly property var meta: window.chamberMeta(modelData)
+
+                                    height: 38
+                                    width: tabRow.implicitWidth + 24
+                                    radius: 10
+                                    color: isActive
+                                           ? Theme.arcane
+                                           : (tabMouse.containsMouse || closeMouse.containsMouse
+                                              ? Theme.panelAlt
+                                              : Theme.panel)
+                                    border.width: isActive ? 0 : 1
+                                    border.color: Qt.rgba(Theme.panelBorder.r, Theme.panelBorder.g, Theme.panelBorder.b, 0.6)
+
+                                    MouseArea {
+                                        id: tabMouse
+                                        anchors.fill: parent
+                                        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: function(mouse) {
+                                            if (mouse.button === Qt.MiddleButton) {
+                                                window.closeChamber(tabItem.modelData);
+                                            } else {
+                                                window.activeChamber = tabItem.modelData;
+                                            }
+                                        }
+                                    }
+
+                                    Row {
+                                        id: tabRow
+                                        anchors.centerIn: parent
+                                        spacing: 8
+
+                                        Text {
+                                            text: tabItem.meta.glyph
+                                            font.pixelSize: 14
+                                            color: tabItem.isActive ? "white" : Theme.gold
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
+
+                                        Text {
+                                            text: tabItem.meta.label
+                                            color: tabItem.isActive ? "white" : Theme.textPrimary
+                                            font.weight: tabItem.isActive ? Font.DemiBold : Font.Normal
+                                            font.family: Theme.bodyFont
+                                            font.pixelSize: 14
+                                            anchors.verticalCenter: parent.verticalCenter
+                                        }
+
+                                        Rectangle {
+                                            width: 20
+                                            height: 20
+                                            radius: 6
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            color: closeMouse.containsMouse
+                                                   ? (tabItem.isActive
+                                                      ? Qt.rgba(1, 1, 1, 0.2)
+                                                      : Qt.rgba(Theme.blood.r, Theme.blood.g, Theme.blood.b, 0.25))
+                                                   : "transparent"
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "\u2715"
+                                                color: tabItem.isActive
+                                                       ? "white"
+                                                       : (closeMouse.containsMouse ? Theme.textPrimary : Theme.textMuted)
+                                                font.pixelSize: 11
+                                            }
+
+                                            MouseArea {
+                                                id: closeMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: window.closeChamber(tabItem.modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
-                Column {
-                    anchors.fill: parent
-                    visible: window.activeChamber === "screen"
-                    spacing: 0
+                // --- Chamber stack --------------------------------------
+                Item {
+                    width: parent.width
+                    height: parent.height - tabStrip.height
 
-                    ChamberTabBar {
-                        width: parent.width
-                        glyph: "\uD83D\uDCF1"
-                        label: "Screen"
-                        onCloseRequested: window.activeChamber = "pairing"
+                    QrPanel {
+                        anchors.fill: parent
+                        visible: window.activeChamber === "pairing"
                     }
+
                     ScreenTab {
+                        id: screenTab
                         width: parent.width
-                        height: parent.height - 58
+                        height: parent.height
+                        visible: window.activeChamber === "screen"
                     }
-                }
 
-                Column {
-                    anchors.fill: parent
-                    visible: window.activeChamber === "calling"
-                    spacing: 0
-
-                    ChamberTabBar {
-                        width: parent.width
-                        glyph: "\u260E"
-                        label: "Calling"
-                        onCloseRequested: window.activeChamber = "pairing"
-                    }
                     CallingTab {
                         width: parent.width
-                        height: parent.height - 58
+                        height: parent.height
+                        visible: window.activeChamber === "calling"
                     }
-                }
 
-                Column {
-                    anchors.fill: parent
-                    visible: window.activeChamber === "notifications"
-                    spacing: 0
-
-                    ChamberTabBar {
-                        width: parent.width
-                        glyph: "\uD83D\uDD14"
-                        label: "Notifications"
-                        onCloseRequested: window.activeChamber = "pairing"
-                    }
                     NotificationsTab {
                         width: parent.width
-                        height: parent.height - 58
+                        height: parent.height
+                        visible: window.activeChamber === "notifications"
                     }
-                }
 
-                Column {
-                    anchors.fill: parent
-                    visible: window.activeChamber === "files"
-                    spacing: 0
-
-                    ChamberTabBar {
-                        width: parent.width
-                        glyph: "\uD83D\uDCC1"
-                        label: "File Manager"
-                        onCloseRequested: window.activeChamber = "pairing"
-                    }
                     FileManagerTab {
                         width: parent.width
-                        height: parent.height - 58
+                        height: parent.height
+                        visible: window.activeChamber === "files"
                     }
                 }
             }
@@ -214,28 +396,32 @@ ApplicationWindow {
                         glyph: "\uD83D\uDCF1"
                         label: "Screen"
                         active: window.activeChamber === "screen"
-                        onClicked: window.activeChamber = "screen"
+                        open: window.isTabOpen("screen")
+                        onClicked: window.openChamber("screen")
                     }
                     NavButton {
                         width: navPanel.width
                         glyph: "\u260E"
                         label: "Calling"
                         active: window.activeChamber === "calling"
-                        onClicked: window.activeChamber = "calling"
+                        open: window.isTabOpen("calling")
+                        onClicked: window.openChamber("calling")
                     }
                     NavButton {
                         width: navPanel.width
                         glyph: "\uD83D\uDD14"
                         label: "Notifications"
                         active: window.activeChamber === "notifications"
-                        onClicked: window.activeChamber = "notifications"
+                        open: window.isTabOpen("notifications")
+                        onClicked: window.openChamber("notifications")
                     }
                     NavButton {
                         width: navPanel.width
                         glyph: "\uD83D\uDCC1"
                         label: "File Manager"
                         active: window.activeChamber === "files"
-                        onClicked: window.activeChamber = "files"
+                        open: window.isTabOpen("files")
+                        onClicked: window.openChamber("files")
                     }
 
                     Item { width: 1; height: 16 }
@@ -254,59 +440,7 @@ ApplicationWindow {
                         glyph: "\u25A3"
                         label: "Pairing Sigil"
                         active: window.activeChamber === "pairing"
-                        onClicked: window.activeChamber = "pairing"
-                    }
-                }
-            }
-        }
-    }
-
-    // Shared tab-strip header used above each open chamber (Screen,
-    // Calling, ...), matching home_screen.dart's single-tab bar styling.
-    component ChamberTabBar: Rectangle {
-        id: tabBar
-        property string glyph: ""
-        property string label: ""
-        signal closeRequested()
-
-        height: 58
-        color: Theme.abyss
-
-        Rectangle {
-            anchors.bottom: parent.bottom
-            width: parent.width
-            height: 1
-            color: Qt.rgba(Theme.panelBorder.r, Theme.panelBorder.g, Theme.panelBorder.b, 0.5)
-        }
-
-        Row {
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.left: parent.left
-            anchors.leftMargin: 12
-            spacing: 8
-
-            Rectangle {
-                radius: 10
-                color: Theme.arcane
-                width: tabRow.implicitWidth + 28
-                height: 38
-
-                Row {
-                    id: tabRow
-                    anchors.centerIn: parent
-                    spacing: 8
-                    Text { text: tabBar.glyph; font.pixelSize: 14; color: "white"; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: tabBar.label; color: "white"; font.weight: Font.DemiBold; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
-                    Text {
-                        text: "\u2715"
-                        color: "white"
-                        font.pixelSize: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        MouseArea {
-                            anchors.fill: parent
-                            anchors.margins: -6
-                            onClicked: tabBar.closeRequested()
-                        }
+                        onClicked: window.openChamber("pairing")
                     }
                 }
             }
@@ -318,6 +452,7 @@ ApplicationWindow {
         property string glyph: ""
         property string label: ""
         property bool active: false
+        property bool open: false
         property bool enabled: true
         signal clicked()
 
@@ -352,9 +487,21 @@ ApplicationWindow {
             }
         }
 
+        Rectangle {
+            visible: navBtn.open && !navBtn.active
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            width: 6
+            height: 6
+            radius: 3
+            color: Theme.gold
+        }
+
         MouseArea {
             anchors.fill: parent
             enabled: navBtn.enabled
+            cursorShape: navBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: navBtn.clicked()
         }
     }
