@@ -11,6 +11,7 @@
 #include "frameimageprovider.h"
 #include "desktopnotifier.h"
 #include "filemanagercontroller.h"
+#include "clipboardcontroller.h"
 
 int main(int argc, char *argv[])
 {
@@ -34,6 +35,7 @@ int main(int argc, char *argv[])
 
     TowerServer towerServer;
     FileManagerController fileManager(&towerServer);
+    ClipboardController clipboardController(&towerServer);
     DesktopNotifier desktopNotifier;
 
     QQmlApplicationEngine engine;
@@ -49,6 +51,7 @@ int main(int argc, char *argv[])
 
     engine.rootContext()->setContextProperty(QStringLiteral("towerServer"), &towerServer);
     engine.rootContext()->setContextProperty(QStringLiteral("fileManager"), &fileManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("clipboardController"), &clipboardController);
     engine.rootContext()->setContextProperty(QStringLiteral("desktopNotifier"), &desktopNotifier);
 
     // loadFromModule() (Qt 6.5+) would be the tidier call here; loading the
@@ -78,6 +81,16 @@ int main(int argc, char *argv[])
                       [&desktopNotifier](const QString &, const QString &app, const QString &title,
                                          const QString &text, qint64) {
                           desktopNotifier.notify(app, !title.isEmpty() ? title : text, false);
+                      });
+
+    QObject::connect(&clipboardController, &ClipboardController::receivedFromPhone, &desktopNotifier,
+                      [&desktopNotifier](const QString &text) {
+                          desktopNotifier.notify(QStringLiteral("Clipboard synced"), text.left(120), false);
+                      });
+
+    QObject::connect(&fileManager, &FileManagerController::filePushedFromPhone, &desktopNotifier,
+                      [&desktopNotifier](const QString &summary, const QString &) {
+                          desktopNotifier.notify(QStringLiteral("File transfer complete"), summary, false);
                       });
 
     // Open the WebSocket server and start rotating the pairing sigil once

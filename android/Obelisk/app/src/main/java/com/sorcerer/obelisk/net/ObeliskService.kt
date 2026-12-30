@@ -4,6 +4,9 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -146,6 +149,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         stopped = true
 
         cancelScreenPrompt()
+        FileManagerHandler.cancelAllUploads(this)
         ObeliskSocket.setListener(null)
         screenCapture.release()
         ObeliskSocket.disconnect()
@@ -226,6 +230,25 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
                 val path = json.optString("path", "")
                 if (path.isNotBlank()) FileManagerHandler.getThumbnail(path)
             }
+            Protocol.CLIPBOARD -> {
+                val text = json.optString("text", "")
+                if (text.isNotEmpty()) {
+                    mainHandler.post {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Obelisk", text))
+                        ObeliskState.setLastClipboardFromPc(text)
+                        ObeliskState.recordTransfer(
+                            label = "Clipboard from PC",
+                            detail = text.replace('\n', ' ').take(72),
+                            isOutgoing = false
+                        )
+                        ObeliskState.emitTransferEvent("Clipboard received from PC", isOutgoing = false)
+                    }
+                }
+            }
+            Protocol.UPLOAD_META -> FileManagerHandler.handleUploadMeta(this, json)
+            Protocol.UPLOAD_CHUNK -> FileManagerHandler.handleUploadChunk(this, json)
+            Protocol.UPLOAD_COMPLETE -> FileManagerHandler.handleUploadComplete(this, json)
         }
     }
 

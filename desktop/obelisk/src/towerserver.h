@@ -6,6 +6,7 @@
 #include <QWebSocket>
 #include <QTimer>
 #include <QJsonObject>
+#include <QFile>
 
 /// The PC side is always the WebSocket SERVER. The phone dials in after
 /// scanning a rotating QR "sigil" containing {ip, port, token}. Only one
@@ -77,12 +78,20 @@ public slots:
     /// Revokes the saved trusted pairing key and drops any active link.
     void forgetTrustedDevice();
 
+    /// Phase 1 two-way helpers: send clipboard text and stream local files to phone.
+    void sendClipboard(const QString &text);
+    void uploadFile(const QString &localFilePath, const QString &remoteDir, int batchIndex = 1, int batchTotal = 1);
+
 signals:
     void qrPayloadChanged();
     void statusChanged();
     void deviceNameChanged();
     void trustedDeviceChanged();
     void screenApprovalPending();
+    void clipboardReceived(const QString &text);
+    void incomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal);
+    void uploadProgress(const QString &name, qint64 sent, qint64 total);
+    void uploadFinished(const QString &name, const QString &dir);
 
     /// One JPEG frame of the mirrored screen. width/height are the
     /// reported source-display dimensions (for aspect-ratio bookkeeping;
@@ -129,6 +138,8 @@ private:
     void handleMessage(QWebSocket *socket, const QJsonObject &json);
     void send(const QJsonObject &message);
     void setStatus(Status status);
+    void pumpUpload();
+    void cancelUpload();
     static QString resolveLocalIp();
 
     QWebSocketServer *m_server = nullptr;
@@ -150,6 +161,21 @@ private:
         qint64 totalSize = 0;
         QByteArray buffer;
         qint64 received = 0;
+        int batchIndex = 1;
+        int batchTotal = 1;
     };
     QHash<QString, InFlightTransfer> m_transfers;
+
+    struct OutgoingUpload {
+        QString id;
+        QString dir;
+        QString name;
+        qint64 totalSize = 0;
+        qint64 sent = 0;
+        int chunkIndex = 0;
+        QFile file;
+    };
+    OutgoingUpload m_upload;
+    QTimer *m_uploadTimer = nullptr;
+    bool m_uploadingActive = false;
 };

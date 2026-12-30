@@ -28,6 +28,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG_LINK = "tab_link"
+        private const val TAG_SHARE = "tab_share"
         private const val TAG_WHISPERS = "tab_whispers"
         private const val TAG_RITES = "tab_rites"
         private const val KEY_ACTIVE_TAB = "active_tab_id"
@@ -47,6 +48,7 @@ class MainActivity : AppCompatActivity() {
         ensureInitialFragments()
 
         binding.navLink.setOnClickListener { selectTab(R.id.nav_link) }
+        binding.navShare.setOnClickListener { selectTab(R.id.nav_share) }
         binding.navWhispers.setOnClickListener { selectTab(R.id.nav_whispers) }
         binding.navRites.setOnClickListener { selectTab(R.id.nav_rites) }
 
@@ -54,8 +56,16 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                ObeliskState.status.collect { status ->
-                    updateLinkBadge(status == LinkStatus.CONNECTED)
+                launch {
+                    ObeliskState.status.collect { status ->
+                        updateLinkBadge(status == LinkStatus.CONNECTED)
+                    }
+                }
+                launch {
+                    ObeliskState.transferProgress.collect { progress ->
+                        binding.navShareBadge.visibility =
+                            if (progress != null) View.VISIBLE else View.GONE
+                    }
                 }
             }
         }
@@ -120,13 +130,16 @@ class MainActivity : AppCompatActivity() {
         if (fm.findFragmentByTag(TAG_LINK) != null) return
 
         val link = LinkFragment()
+        val share = ShareFragment()
         val whispers = WhispersFragment()
         val rites = RitesFragment()
 
         fm.beginTransaction()
             .add(R.id.fragmentContainer, link, TAG_LINK)
+            .add(R.id.fragmentContainer, share, TAG_SHARE)
             .add(R.id.fragmentContainer, whispers, TAG_WHISPERS)
             .add(R.id.fragmentContainer, rites, TAG_RITES)
+            .hide(share)
             .hide(whispers)
             .hide(rites)
             .commitNow()
@@ -135,22 +148,25 @@ class MainActivity : AppCompatActivity() {
     private fun showFragmentForTab(itemId: Int) {
         val fm = supportFragmentManager
         val link = fm.findFragmentByTag(TAG_LINK) ?: return
+        val share = fm.findFragmentByTag(TAG_SHARE) ?: return
         val whispers = fm.findFragmentByTag(TAG_WHISPERS) ?: return
         val rites = fm.findFragmentByTag(TAG_RITES) ?: return
 
         val target: Fragment = when (itemId) {
+            R.id.nav_share -> share
             R.id.nav_whispers -> whispers
             R.id.nav_rites -> rites
             else -> link
         }
         activeTabId = when (itemId) {
+            R.id.nav_share -> R.id.nav_share
             R.id.nav_whispers -> R.id.nav_whispers
             R.id.nav_rites -> R.id.nav_rites
             else -> R.id.nav_link
         }
 
         fm.beginTransaction().apply {
-            listOf(link, whispers, rites).forEach { fragment ->
+            listOf(link, share, whispers, rites).forEach { fragment ->
                 if (fragment === target) show(fragment) else hide(fragment)
             }
         }.commit()
@@ -167,6 +183,14 @@ class MainActivity : AppCompatActivity() {
             binding.navLinkIcon,
             binding.navLinkLabel,
             selectedId == R.id.nav_link,
+            activeColor,
+            inactiveColor
+        )
+        applyTabState(
+            binding.navShare,
+            binding.navShareIcon,
+            binding.navShareLabel,
+            selectedId == R.id.nav_share,
             activeColor,
             inactiveColor
         )

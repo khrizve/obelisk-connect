@@ -6,6 +6,8 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include <QDir>
+#include <QFileInfo>
+#include <QStandardPaths>
 #include <QStringConverter>
 
 namespace {
@@ -21,12 +23,38 @@ FileManagerController::FileManagerController(TowerServer *server, QObject *paren
     : QObject(parent)
     , m_server(server)
     , m_model(new FileEntryModel(this))
+    , m_toastTimer(new QTimer(this))
 {
+    m_toastTimer->setSingleShot(true);
+    m_toastTimer->setInterval(4500);
+    connect(m_toastTimer, &QTimer::timeout, this, &FileManagerController::dismissTransferToast);
+
     connect(m_server, &TowerServer::dirListingReceived, this, &FileManagerController::onDirListingReceived);
     connect(m_server, &TowerServer::fileProgress, this, &FileManagerController::onFileProgress);
     connect(m_server, &TowerServer::fileDataReceived, this, &FileManagerController::onFileDataReceived);
     connect(m_server, &TowerServer::thumbnailReceived, this, &FileManagerController::onThumbnailReceived);
+    connect(m_server, &TowerServer::incomingPushProgress, this, &FileManagerController::onIncomingPushProgress);
+    connect(m_server, &TowerServer::uploadProgress, this, &FileManagerController::onUploadProgress);
+    connect(m_server, &TowerServer::uploadFinished, this, &FileManagerController::onUploadFinished);
     connect(m_server, &TowerServer::errorOccurred, this, &FileManagerController::onErrorOccurred);
+    connect(m_server, &TowerServer::statusChanged, this, [this] {
+        if (!m_server->isBound()) {
+            m_uploadQueue.clear();
+            m_uploadBatchIndex = 0;
+            m_uploadBatchTotal = 0;
+            m_incomingBatchIndex = 1;
+            m_incomingBatchTotal = 1;
+            m_incomingBatchSavedCount = 0;
+            if (m_uploading || m_uploadProgress != 0.0) {
+                m_uploading = false;
+                m_uploadProgress = 0.0;
+                emit uploadStateChanged();
+            }
+            if (m_transferActive) {
+                setTransferState(false, false, QString(), 0.0, 1, 1);
+            }
+        }
+    });
 }
 
 void FileManagerController::start()
@@ -105,6 +133,135 @@ void FileManagerController::requestThumbnailIfNeeded(int row)
     m_server->getThumbnail(path);
 }
 
+void FileManagerController::pickAndUploadFile()
+{
+    if (!m_server->isBound()) {
+        setStatusMessage(QStringLiteral("Connect a phone first to send files."));
+        return;
+    }
+    auto *dialog = new QFileDialog(nullptr, QStringLiteral("Send file to phone"));
+    dialog->setAcceptMode(QFileDialog::AcceptOpen);
+    dialog->setFileMode(QFileDialog::ExistingFiles);
+    dialog->setOption(QFileDialog::DontUseNativeDialog, true);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+
+    connect(dialog, &QFileDialog::filesSelected, this, [this](const QStringList &files) {
+        uploadLocalPaths(files);
+    });
+    dialog->open();
+}
+
+void FileManagerController::uploadUrls(const QList<QUrl> &urls)
+{
+    QStringList paths;
+    for (const QUrl &url : urls) {
+        if (url.isLocalFile()) {
+            const QString local = url.toLocalFile();
+            if (QFileInfo(local).isFile())
+                paths.append(local);
+        }
+    }
+    uploadLocalPaths(paths);
+}
+
+void FileManagerController::uploadLocalPaths(const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return;
+    if (!m_server->isBound()) {
+        setStatusMessage(QStringLiteral("Connect a phone first to send files."));
+        return;
+    }
+    if (!m_uploading) {
+        m_uploadBatchIndex = 0;
+        m_uploadBatchTotal = paths.size();
+    } else {
+        m_uploadBatchTotal += paths.size();
+    }
+    m_uploadQueue.append(paths);
+    if (!m_uploading)
+        startNextUpload();
+}
+
+void FileManagerController::startNextUpload()
+{
+    if (m_uploadQueue.isEmpty()) {
+        m_uploading = false;
+        m_uploadProgress = 0.0;
+        emit uploadStateChanged();
+        setTransferState(false, true, QString(), 0.0, 1, 1);
+        return;
+    }
+    const QString nextPath = m_uploadQueue.takeFirst();
+    m_uploadBatchIndex += 1;
+    m_uploading = true;
+    m_uploadProgress = 0.0;
+    emit uploadStateChanged();
+    setTransferState(true, true, QFileInfo(nextPath).fileName(), 0.0, m_uploadBatchIndex, qMax(1, m_uploadBatchTotal));
+    m_server->uploadFile(nextPath, m_currentPath, m_uploadBatchIndex, qMax(1, m_uploadBatchTotal));
+}
+
+void FileManagerController::openDownloadsFolder()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    QDir().mkpath(dir);
+    QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+}
+
+void FileManagerController::dismissTransferToast()
+{
+    m_toastTimer->stop();
+    if (!m_transferToastText.isEmpty() || m_transferToastCanOpenDownloads) {
+        m_transferToastText.clear();
+        m_transferToastCanOpenDownloads = false;
+        emit transferToastChanged();
+    }
+}
+
+void FileManagerController::setTransferState(bool active, bool outgoing, const QString &fileName, double progress, int index, int total)
+{
+    m_transferActive = active;
+    m_transferOutgoing = outgoing;
+    m_transferFileName = fileName;
+    m_transferProgress = progress;
+    m_transferIndex = index;
+    m_transferTotal = total;
+    emit transferStateChanged();
+}
+
+void FileManagerController::showTransferToast(const QString &text, bool canOpenDownloads)
+{
+    m_transferToastText = text;
+    m_transferToastCanOpenDownloads = canOpenDownloads;
+    emit transferToastChanged();
+    m_toastTimer->start();
+}
+
+QString FileManagerController::uniqueDownloadPath(const QString &name) const
+{
+    QString baseDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (baseDir.isEmpty())
+        baseDir = QDir::homePath();
+    QDir().mkpath(baseDir);
+
+    const QFileInfo info(name);
+    const QString base = info.completeBaseName().isEmpty() ? name : info.completeBaseName();
+    const QString ext = info.suffix();
+
+    QString candidate = QDir(baseDir).filePath(name);
+    int counter = 1;
+    while (QFileInfo::exists(candidate)) {
+        const QString numbered = ext.isEmpty()
+            ? QStringLiteral("%1 (%2)").arg(base).arg(counter)
+            : QStringLiteral("%1 (%2).%3").arg(base).arg(counter).arg(ext);
+        candidate = QDir(baseDir).filePath(numbered);
+        ++counter;
+    }
+    return candidate;
+}
+
 QString FileManagerController::extensionOf(const QString &name)
 {
     const int dot = name.lastIndexOf('.');
@@ -155,6 +312,36 @@ void FileManagerController::onFileProgress(const QString &path, qint64 received,
 
 void FileManagerController::onFileDataReceived(const QString &path, const QString &name, qint64, const QByteArray &bytes)
 {
+    if (path.startsWith(QLatin1String("push://"))) {
+        const QString savePath = uniqueDownloadPath(name);
+        const QString savedName = QFileInfo(savePath).fileName();
+        QFile out(savePath);
+        if (out.open(QIODevice::WriteOnly)) {
+            out.write(bytes);
+            out.close();
+            m_incomingBatchSavedCount += 1;
+            const QString msg = m_incomingBatchTotal > 1
+                ? QStringLiteral("Received %1/%2 \u2192 Downloads: \"%3\"").arg(m_incomingBatchIndex).arg(m_incomingBatchTotal).arg(savedName)
+                : QStringLiteral("Received \"%1\" \u2192 Downloads.").arg(savedName);
+            setStatusMessage(msg);
+            if (m_incomingBatchIndex >= m_incomingBatchTotal) {
+                setTransferState(false, false, QString(), 0.0, 1, 1);
+                const QString summary = m_incomingBatchSavedCount > 1
+                    ? QStringLiteral("Received %1 files \u2192 Downloads").arg(m_incomingBatchSavedCount)
+                    : QStringLiteral("Received \"%1\" \u2192 Downloads").arg(savedName);
+                showTransferToast(summary, true);
+                emit filePushedFromPhone(summary, savePath);
+                m_incomingBatchSavedCount = 0;
+                m_incomingBatchIndex = 1;
+                m_incomingBatchTotal = 1;
+            }
+        } else {
+            setTransferState(false, false, QString(), 0.0, 1, 1);
+            setStatusMessage(QStringLiteral("Could not save \"%1\": %2").arg(name, out.errorString()));
+        }
+        return;
+    }
+
     if (path == m_pendingPreviewPath) {
         m_pendingPreviewPath.clear();
         setStatusMessage(QString());
@@ -258,8 +445,64 @@ void FileManagerController::onThumbnailReceived(const QString &path, const QByte
     m_model->setThumbnail(name, dataUrl);
 }
 
+void FileManagerController::onIncomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal)
+{
+    m_incomingBatchIndex = batchIndex;
+    m_incomingBatchTotal = batchTotal;
+    if (batchIndex == 1 && received == 0)
+        m_incomingBatchSavedCount = 0;
+    const double progress = total > 0 ? static_cast<double>(received) / static_cast<double>(total) : -1.0;
+    setTransferState(true, false, name, progress, batchIndex, batchTotal);
+}
+
+void FileManagerController::onUploadProgress(const QString &name, qint64 sent, qint64 total)
+{
+    m_uploading = true;
+    m_uploadProgress = total > 0 ? static_cast<double>(sent) / static_cast<double>(total) : 1.0;
+    emit uploadStateChanged();
+    setTransferState(true, true, name, m_uploadProgress, qMax(1, m_uploadBatchIndex), qMax(1, m_uploadBatchTotal));
+    const int pct = static_cast<int>(m_uploadProgress * 100.0);
+    setStatusMessage(QStringLiteral("Beaming \"%1\"\u2026 %2%").arg(name).arg(pct));
+}
+
+void FileManagerController::onUploadFinished(const QString &name, const QString &dir)
+{
+    setStatusMessage(QStringLiteral("Sent \"%1\" to phone.").arg(name));
+    if (!m_uploadQueue.isEmpty()) {
+        startNextUpload();
+    } else {
+        const int totalSent = qMax(1, m_uploadBatchTotal);
+        m_uploadBatchIndex = 0;
+        m_uploadBatchTotal = 0;
+        m_uploading = false;
+        m_uploadProgress = 0.0;
+        emit uploadStateChanged();
+        setTransferState(false, true, QString(), 0.0, 1, 1);
+        showTransferToast(
+            totalSent > 1
+                ? QStringLiteral("Sent %1 files to phone").arg(totalSent)
+                : QStringLiteral("Sent \"%1\" to phone").arg(name),
+            false
+        );
+        if (dir == m_currentPath || m_currentPath.isEmpty()) {
+            refresh();
+        }
+    }
+}
+
 void FileManagerController::onErrorOccurred(const QString &message)
 {
+    if (m_uploading) {
+        m_uploading = false;
+        m_uploadProgress = 0.0;
+        m_uploadQueue.clear();
+        m_uploadBatchIndex = 0;
+        m_uploadBatchTotal = 0;
+        emit uploadStateChanged();
+    }
+    if (m_transferActive) {
+        setTransferState(false, false, QString(), 0.0, 1, 1);
+    }
     setStatusMessage(message);
     setLoading(false);
 }

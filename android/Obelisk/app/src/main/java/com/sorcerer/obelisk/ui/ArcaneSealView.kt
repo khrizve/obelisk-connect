@@ -212,6 +212,11 @@ class ArcaneSealView @JvmOverloads constructor(
         cancelSeverHold(immediate = false)
     }
 
+    fun pulseTransfer(outgoing: Boolean) {
+        triggerShockwave(if (outgoing) colorGoldBright else colorArcaneBright)
+        performHapticPulse(strong = false)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         cx = w * 0.5f

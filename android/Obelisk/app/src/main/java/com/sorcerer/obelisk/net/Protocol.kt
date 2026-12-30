@@ -56,6 +56,12 @@ object Protocol {
     const val GET_THUMBNAIL = "get_thumbnail"
     const val THUMBNAIL_DATA = "thumbnail_data"
 
+    const val CLIPBOARD = "clipboard"
+    const val UPLOAD_META = "upload_meta"
+    const val UPLOAD_CHUNK = "upload_chunk"
+    const val UPLOAD_COMPLETE = "upload_complete"
+    const val UPLOAD_ACK = "upload_ack"
+
     const val ERROR = "error"
     const val PING = "ping"
     const val PONG = "pong"
@@ -70,6 +76,17 @@ object Protocol {
     }
 
     fun screenPending(): String = JSONObject().put("type", SCREEN_PENDING).toString()
+
+    fun clipboard(text: String): String =
+        JSONObject().put("type", CLIPBOARD).put("text", text).toString()
+
+    fun uploadAck(transferId: String, name: String, dir: String): String =
+        JSONObject()
+            .put("type", UPLOAD_ACK)
+            .put("transferId", transferId)
+            .put("name", name)
+            .put("dir", dir)
+            .toString()
 
     fun error(message: String): String =
         JSONObject().put("type", ERROR).put("message", message).toString()

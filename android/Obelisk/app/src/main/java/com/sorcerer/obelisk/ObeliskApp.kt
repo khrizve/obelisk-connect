@@ -9,9 +9,32 @@ import kotlinx.coroutines.flow.StateFlow
 
 enum class LinkStatus { DISCONNECTED, CONNECTING, CONNECTED }
 
+data class TransferEvent(
+    val id: Long,
+    val message: String,
+    val isOutgoing: Boolean
+)
+
+data class TransferProgress(
+    val fileName: String,
+    val isOutgoing: Boolean,
+    val bytesDone: Long,
+    val totalBytes: Long,
+    val currentIndex: Int,
+    val totalFiles: Int
+)
+
+data class TransferRecord(
+    val id: Long,
+    val label: String,
+    val detail: String,
+    val isOutgoing: Boolean,
+    val timestampMs: Long
+)
+
 /**
- * Global, process-wide state so MainActivity, the foreground service,
- * the notification listener, and the call receiver can all report
+ * Global, process-wide state so MainActivity, fragments, the foreground
+ * service, the notification listener, and the call receiver can all report
  * status without a database. Kept intentionally simple.
  */
 object ObeliskState {
@@ -26,6 +49,20 @@ object ObeliskState {
 
     private val _connectedSinceMs = MutableStateFlow<Long?>(null)
     val connectedSinceMs: StateFlow<Long?> = _connectedSinceMs
+
+    private val _transferEvent = MutableStateFlow<TransferEvent?>(null)
+    val transferEvent: StateFlow<TransferEvent?> = _transferEvent
+    private var nextEventId: Long = 1L
+
+    private val _transferProgress = MutableStateFlow<TransferProgress?>(null)
+    val transferProgress: StateFlow<TransferProgress?> = _transferProgress
+
+    private val _transferHistory = MutableStateFlow<List<TransferRecord>>(emptyList())
+    val transferHistory: StateFlow<List<TransferRecord>> = _transferHistory
+    private var nextRecordId: Long = 1L
+
+    private val _lastClipboardFromPc = MutableStateFlow<String?>(null)
+    val lastClipboardFromPc: StateFlow<String?> = _lastClipboardFromPc
 
     @Volatile var isAppInForeground: Boolean = false
 
@@ -44,6 +81,38 @@ object ObeliskState {
     fun setConnectedSince(epochMs: Long?) {
         _connectedSinceMs.value = epochMs
     }
+
+    fun emitTransferEvent(message: String, isOutgoing: Boolean) {
+        val id = synchronized(this) { nextEventId++ }
+        _transferEvent.value = TransferEvent(id = id, message = message, isOutgoing = isOutgoing)
+    }
+
+    fun setTransferProgress(progress: TransferProgress?) {
+        _transferProgress.value = progress
+    }
+
+    fun recordTransfer(label: String, detail: String, isOutgoing: Boolean) {
+        synchronized(this) {
+            val record = TransferRecord(
+                id = nextRecordId++,
+                label = label,
+                detail = detail,
+                isOutgoing = isOutgoing,
+                timestampMs = System.currentTimeMillis()
+            )
+            _transferHistory.value = (listOf(record) + _transferHistory.value).take(25)
+        }
+    }
+
+    fun clearTransferHistory() {
+        synchronized(this) {
+            _transferHistory.value = emptyList()
+        }
+    }
+
+    fun setLastClipboardFromPc(text: String?) {
+        _lastClipboardFromPc.value = text
+    }
 }
 
 class ObeliskApp : Application() {
@@ -51,6 +120,7 @@ class ObeliskApp : Application() {
     companion object {
         const val CHANNEL_ID = "obelisk_service"
         const val SCREEN_PROMPT_CHANNEL_ID = "obelisk_screen_prompt"
+        const val TRANSFER_CHANNEL_ID = "obelisk_transfers"
     }
 
     override fun onCreate() {
@@ -75,8 +145,16 @@ class ObeliskApp : Application() {
             ).apply {
                 description = "Prompts when your PC requests screen mirroring."
             }
+            val transferChannel = NotificationChannel(
+                TRANSFER_CHANNEL_ID,
+                "File Transfers",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifies when files finish sending or receiving."
+            }
             manager.createNotificationChannel(serviceChannel)
             manager.createNotificationChannel(promptChannel)
+            manager.createNotificationChannel(transferChannel)
         }
     }
 }

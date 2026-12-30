@@ -57,6 +57,8 @@ qt_add_executable(obelisk
     src/fileentrymodel.cpp
     src/filemanagercontroller.h
     src/filemanagercontroller.cpp
+    src/clipboardcontroller.h
+    src/clipboardcontroller.cpp
 )
 
 qt_add_qml_module(obelisk
@@ -70,6 +72,7 @@ qt_add_qml_module(obelisk
         qml/CallingTab.qml
         qml/NotificationsTab.qml
         qml/FileManagerTab.qml
+        qml/ClipboardTab.qml
 )
 
 # Cinzel/Manrope (the same pairing app_theme.dart used via google_fonts)

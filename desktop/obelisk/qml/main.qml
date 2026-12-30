@@ -31,6 +31,8 @@ ApplicationWindow {
             return { glyph: "\uD83D\uDD14", label: "Notifications" };
         case "files":
             return { glyph: "\uD83D\uDCC1", label: "File Manager" };
+        case "clipboard":
+            return { glyph: "\uD83D\uDCCB", label: "Clipboard" };
         default:
             return { glyph: "\u25A3", label: "Pairing Sigil" };
         }
@@ -357,6 +359,12 @@ ApplicationWindow {
                         height: parent.height
                         visible: window.activeChamber === "files"
                     }
+
+                    ClipboardTab {
+                        width: parent.width
+                        height: parent.height
+                        visible: window.activeChamber === "clipboard"
+                    }
                 }
             }
 
@@ -426,6 +434,14 @@ ApplicationWindow {
                         open: window.isTabOpen("files")
                         onClicked: window.openChamber("files")
                     }
+                    NavButton {
+                        width: navPanel.width
+                        glyph: "\uD83D\uDCCB"
+                        label: "Clipboard"
+                        active: window.activeChamber === "clipboard"
+                        open: window.isTabOpen("clipboard")
+                        onClicked: window.openChamber("clipboard")
+                    }
 
                     Item { width: 1; height: 16 }
                     Rectangle {
@@ -444,6 +460,156 @@ ApplicationWindow {
                         label: "Pairing Sigil"
                         active: window.activeChamber === "pairing"
                         onClicked: window.openChamber("pairing")
+                    }
+                }
+            }
+        }
+
+        // --- Global floating transfer progress / completion card -------
+        Rectangle {
+            id: transferCard
+            z: 20
+            visible: fileManager.transferActive || fileManager.transferToastText.length > 0
+            width: 340
+            height: fileManager.transferActive ? activeCol.implicitHeight + 28 : toastRow.implicitHeight + 24
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 20
+            radius: 14
+            color: Theme.abyss
+            border.width: 1.2
+            border.color: fileManager.transferActive
+                          ? (fileManager.transferOutgoing ? Theme.gold : Theme.arcaneBright)
+                          : Theme.success
+
+            // Active progress view
+            Column {
+                id: activeCol
+                visible: fileManager.transferActive
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 14
+                spacing: 8
+
+                Row {
+                    width: parent.width
+                    spacing: 8
+
+                    Text {
+                        text: fileManager.transferOutgoing ? "\u2B06" : "\u2B07"
+                        color: fileManager.transferOutgoing ? Theme.goldBright : Theme.arcaneBright
+                        font.pixelSize: 13
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                        width: parent.width - 66
+                        text: (fileManager.transferOutgoing ? "Sending" : "Receiving")
+                              + (fileManager.transferTotal > 1 ? " " + fileManager.transferIndex + "/" + fileManager.transferTotal : "")
+                              + " \u00B7 " + fileManager.transferFileName
+                        color: Theme.textPrimary
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideMiddle
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                        width: 42
+                        horizontalAlignment: Text.AlignRight
+                        text: fileManager.transferProgress >= 0
+                              ? Math.round(Math.max(0, Math.min(1, fileManager.transferProgress)) * 100) + "%"
+                              : "\u2026"
+                        color: Theme.goldBright
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        font.bold: true
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: 6
+                    radius: 3
+                    color: Theme.panelBorder
+                    clip: true
+
+                    Rectangle {
+                        height: parent.height
+                        radius: 3
+                        width: fileManager.transferProgress >= 0
+                               ? Math.max(6, parent.width * Math.max(0, Math.min(1, fileManager.transferProgress)))
+                               : parent.width * 0.35
+                        color: fileManager.transferOutgoing ? Theme.goldBright : Theme.arcaneBright
+                        Behavior on width { NumberAnimation { duration: 100 } }
+                    }
+                }
+            }
+
+            // Completion toast view
+            Row {
+                id: toastRow
+                visible: !fileManager.transferActive && fileManager.transferToastText.length > 0
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.margins: 14
+                spacing: 10
+
+                Text {
+                    text: "\u2713"
+                    color: Theme.success
+                    font.pixelSize: 15
+                    font.bold: true
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Column {
+                    width: parent.width - 54
+                    spacing: 6
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Text {
+                        width: parent.width
+                        text: fileManager.transferToastText
+                        color: Theme.textPrimary
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        visible: fileManager.transferToastCanOpenDownloads
+                        text: "Open Downloads"
+                        color: Theme.goldBright
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -4
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                fileManager.openDownloadsFolder();
+                                fileManager.dismissTransferToast();
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "\u2715"
+                    color: Theme.textMuted
+                    font.pixelSize: 12
+                    anchors.top: parent.top
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: fileManager.dismissTransferToast()
                     }
                 }
             }

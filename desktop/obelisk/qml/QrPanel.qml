@@ -413,7 +413,7 @@ Rectangle {
         Column {
             anchors.centerIn: parent
             spacing: 0
-            width: Math.min(root.width - 64, 720)
+            width: Math.min(root.width - 48, 900)
 
             // Orbiting portal emblem
             Item {
@@ -610,11 +610,11 @@ Rectangle {
 
             Item { width: 1; height: 28 }
 
-            // 4 Quick-Launch Chamber Cards
+            // 5 Quick-Launch Chamber Cards
             Grid {
                 id: chamberGrid
                 anchors.horizontalCenter: parent.horizontalCenter
-                columns: root.width >= 760 ? 4 : 2
+                columns: root.width >= 900 ? 5 : (root.width >= 600 ? 3 : 2)
                 columnSpacing: 14
                 rowSpacing: 14
 
@@ -643,8 +643,15 @@ Rectangle {
                     chamberId: "files"
                     glyph: "\uD83D\uDCC1"
                     title: "File Manager"
-                    subtitle: "Browse device files"
+                    subtitle: "Two-way file transfer"
                     accent: Theme.ember
+                }
+                QuickChamberCard {
+                    chamberId: "clipboard"
+                    glyph: "\uD83D\uDCCB"
+                    title: "Clipboard"
+                    subtitle: "Sync text both ways"
+                    accent: Theme.arcane
                 }
             }
 

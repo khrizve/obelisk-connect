@@ -33,6 +33,7 @@ class LinkFragment : Fragment() {
 
     private var currentStatus: LinkStatus = LinkStatus.DISCONNECTED
     private var connectedSinceMs: Long? = null
+    private var lastHandledEventId: Long = 0L
 
     private val qrLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -63,6 +64,8 @@ class LinkFragment : Fragment() {
     @SuppressLint("ClickableViewAccessibility")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+
+        lastHandledEventId = ObeliskState.transferEvent.value?.id ?: 0L
 
         binding.severHoldFill.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             v.pivotX = 0f
@@ -171,6 +174,14 @@ class LinkFragment : Fragment() {
                     }
                 }
                 launch {
+                    ObeliskState.transferEvent.collect { event ->
+                        if (event != null && event.id != lastHandledEventId) {
+                            lastHandledEventId = event.id
+                            _binding?.arcaneSeal?.pulseTransfer(event.isOutgoing)
+                        }
+                    }
+                }
+                launch {
                     while (true) {
                         if (currentStatus == LinkStatus.CONNECTED) {
                             updateUptimeLabel()
@@ -235,6 +246,7 @@ class LinkFragment : Fragment() {
         }
 
         val isDisconnected = status == LinkStatus.DISCONNECTED
+        val isConnected = status == LinkStatus.CONNECTED
         b.scanButton.visibility = if (isDisconnected) View.VISIBLE else View.GONE
         b.secondaryBindRow.visibility =
             if (isDisconnected && trusted != null) View.VISIBLE else View.GONE
@@ -248,10 +260,10 @@ class LinkFragment : Fragment() {
         }
 
         b.cancelButton.visibility = if (status == LinkStatus.CONNECTING) View.VISIBLE else View.GONE
-        b.severHoldCard.visibility = if (status == LinkStatus.CONNECTED) View.VISIBLE else View.GONE
-        b.telemetryRow.visibility = if (status == LinkStatus.CONNECTED) View.VISIBLE else View.GONE
+        b.severHoldCard.visibility = if (isConnected) View.VISIBLE else View.GONE
+        b.telemetryRow.visibility = if (isConnected) View.VISIBLE else View.GONE
 
-        if (status != LinkStatus.CONNECTED) {
+        if (!isConnected) {
             b.severHoldFill.scaleX = 0f
         } else {
             updateUptimeLabel()

@@ -52,7 +52,28 @@ Column {
             anchors.verticalCenter: parent.verticalCenter
             anchors.right: parent.right
             anchors.rightMargin: 12
-            spacing: 4
+            spacing: 8
+
+            Button {
+                text: "\u2B06 Send Files"
+                anchors.verticalCenter: parent.verticalCenter
+                enabled: towerServer.isBound
+                onClicked: fileManager.pickAndUploadFile()
+                background: Rectangle {
+                    radius: 10
+                    color: parent.enabled ? Theme.arcane : Theme.panel
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: parent.enabled ? "white" : Theme.textMuted
+                    font.family: Theme.bodyFont
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: 12; rightPadding: 12
+                }
+            }
 
             ToolButton {
                 text: "\u2191"
@@ -110,10 +131,26 @@ Column {
         wrapMode: Text.WordWrap
     }
 
+    // --- Upload progress bar --------------------------------------------
+    Rectangle {
+        visible: fileManager.uploading
+        width: root.width
+        height: visible ? 4 : 0
+        color: Theme.abyss
+
+        Rectangle {
+            height: parent.height
+            width: Math.max(8, parent.width * Math.max(0, Math.min(1, fileManager.uploadProgress)))
+            color: Theme.goldBright
+            Behavior on width { NumberAnimation { duration: 100 } }
+        }
+    }
+
     // --- Grid / loading / empty state ------------------------------------
     Item {
+        id: gridArea
         width: root.width
-        height: root.height - 56 - 32 - (fileManager.statusMessage.length > 0 ? statusHeightHint.implicitHeight + 12 : 0)
+        height: root.height - 56 - 32 - (fileManager.uploading ? 4 : 0) - (fileManager.statusMessage.length > 0 ? statusHeightHint.implicitHeight + 12 : 0)
 
         Text { id: statusHeightHint; visible: false; text: fileManager.statusMessage; wrapMode: Text.WordWrap; width: root.width - 32 }
 
@@ -300,6 +337,56 @@ Column {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Arcane Drop Portal (drag & drop files straight into open folder)
+        DropArea {
+            id: fileDropArea
+            anchors.fill: parent
+            keys: ["text/uri-list"]
+            onDropped: function(drop) {
+                if (drop.hasUrls) {
+                    fileManager.uploadUrls(drop.urls);
+                    drop.acceptProposedAction();
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 12
+            radius: 18
+            visible: fileDropArea.containsDrag
+            color: Qt.rgba(Theme.abyss.r, Theme.abyss.g, Theme.abyss.b, 0.88)
+            border.width: 2
+            border.color: Theme.goldBright
+
+            Column {
+                anchors.centerIn: parent
+                spacing: 10
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "\u2B06"
+                    font.pixelSize: 38
+                    color: Theme.goldBright
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Drop to beam to phone"
+                    color: Theme.goldBright
+                    font.family: Theme.displayFont
+                    font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: fileManager.currentPath.length === 0 ? "Target: Phone storage" : "Target: " + fileManager.currentPath
+                    color: Theme.textMuted
+                    font.family: "monospace"
+                    font.pixelSize: 12
                 }
             }
         }

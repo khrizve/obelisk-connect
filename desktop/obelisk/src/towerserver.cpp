@@ -9,12 +9,19 @@
 #include <QDebug>
 #include <QSettings>
 #include <QSysInfo>
+#include <QFileInfo>
+
+namespace {
+constexpr qint64 kUploadChunkSize = 256 * 1024;
+constexpr qint64 kMaxUploadBufferedBytes = 2 * 1024 * 1024;
+}
 
 TowerServer::TowerServer(QObject *parent)
     : QObject(parent)
     , m_server(new QWebSocketServer(QStringLiteral("Obelisk"),
                                      QWebSocketServer::NonSecureMode, this))
     , m_tokenTimer(new QTimer(this))
+    , m_uploadTimer(new QTimer(this))
 {
     QSettings settings;
     m_trustedKey = settings.value(QStringLiteral("trusted/key")).toString();
@@ -27,6 +34,9 @@ TowerServer::TowerServer(QObject *parent)
         if (!isBound())
             rotateToken();
     });
+
+    m_uploadTimer->setInterval(5);
+    connect(m_uploadTimer, &QTimer::timeout, this, &TowerServer::pumpUpload);
 }
 
 TowerServer::~TowerServer()
@@ -170,6 +180,10 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
 
     if (type == QLatin1String("screen_pending")) {
         emit screenApprovalPending();
+    } else if (type == QLatin1String("clipboard")) {
+        emit clipboardReceived(json.value("text").toString());
+    } else if (type == QLatin1String("upload_ack")) {
+        emit uploadFinished(json.value("name").toString(), json.value("dir").toString());
     } else if (type == QLatin1String("frame")) {
         const QByteArray bytes = QByteArray::fromBase64(json.value("data").toString().toUtf8());
         emit frameReceived(bytes, json.value("w").toInt(0), json.value("h").toInt(0));
@@ -205,8 +219,13 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
         InFlightTransfer transfer;
         transfer.name = json.value("name").toString();
         transfer.totalSize = size;
+        transfer.batchIndex = qMax(1, json.value("batchIndex").toInt(1));
+        transfer.batchTotal = qMax(1, json.value("batchTotal").toInt(1));
         m_transfers.insert(path, transfer);
         emit fileProgress(path, 0, size);
+        if (path.startsWith(QLatin1String("push://"))) {
+            emit incomingPushProgress(transfer.name, 0, size, transfer.batchIndex, transfer.batchTotal);
+        }
     } else if (type == QLatin1String("file_chunk")) {
         const QString path = json.value("path").toString();
         auto it = m_transfers.find(path);
@@ -216,6 +235,9 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
         it->buffer.append(bytes);
         it->received += bytes.size();
         emit fileProgress(path, it->received, it->totalSize);
+        if (path.startsWith(QLatin1String("push://"))) {
+            emit incomingPushProgress(it->name, it->received, it->totalSize, it->batchIndex, it->batchTotal);
+        }
     } else if (type == QLatin1String("file_complete")) {
         const QString path = json.value("path").toString();
         auto it = m_transfers.find(path);
@@ -238,6 +260,7 @@ void TowerServer::onSocketDisconnected()
         return;
 
     if (socket == m_activeSocket) {
+        cancelUpload();
         m_activeSocket = nullptr;
         m_transfers.clear();
         if (!m_deviceName.isEmpty()) {
@@ -268,6 +291,7 @@ void TowerServer::getThumbnail(const QString &path) { send({{"type", "get_thumbn
 
 void TowerServer::sever()
 {
+    cancelUpload();
     if (m_activeSocket) {
         m_activeSocket->close();
         m_activeSocket = nullptr;
@@ -279,6 +303,105 @@ void TowerServer::sever()
     }
     setStatus(Disconnected);
     startTokenRotation();
+}
+
+void TowerServer::sendClipboard(const QString &text)
+{
+    if (!m_activeSocket)
+        return;
+    send({{"type", "clipboard"}, {"text", text}});
+}
+
+void TowerServer::uploadFile(const QString &localFilePath, const QString &remoteDir, int batchIndex, int batchTotal)
+{
+    if (!m_activeSocket) {
+        emit errorOccurred(QStringLiteral("No phone is connected."));
+        return;
+    }
+    if (m_uploadingActive) {
+        emit errorOccurred(QStringLiteral("Another upload is already in progress."));
+        return;
+    }
+    QFileInfo info(localFilePath);
+    if (!info.exists() || !info.isFile()) {
+        emit errorOccurred(QStringLiteral("File not found: %1").arg(localFilePath));
+        return;
+    }
+
+    m_upload.file.setFileName(localFilePath);
+    if (!m_upload.file.open(QIODevice::ReadOnly)) {
+        emit errorOccurred(QStringLiteral("Could not open \"%1\": %2").arg(info.fileName(), m_upload.file.errorString()));
+        return;
+    }
+
+    m_upload.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_upload.dir = remoteDir;
+    m_upload.name = info.fileName();
+    m_upload.totalSize = info.size();
+    m_upload.sent = 0;
+    m_upload.chunkIndex = 0;
+    m_uploadingActive = true;
+
+    send({
+        {"type", "upload_meta"},
+        {"transferId", m_upload.id},
+        {"dir", m_upload.dir},
+        {"name", m_upload.name},
+        {"size", m_upload.totalSize},
+        {"batchIndex", qMax(1, batchIndex)},
+        {"batchTotal", qMax(1, batchTotal)},
+    });
+    emit uploadProgress(m_upload.name, 0, m_upload.totalSize);
+    m_uploadTimer->start();
+}
+
+void TowerServer::pumpUpload()
+{
+    if (!m_uploadingActive || !m_activeSocket) {
+        cancelUpload();
+        return;
+    }
+    if (m_activeSocket->bytesToWrite() > kMaxUploadBufferedBytes)
+        return;
+
+    const QByteArray chunk = m_upload.file.read(kUploadChunkSize);
+    if (!chunk.isEmpty()) {
+        send({
+            {"type", "upload_chunk"},
+            {"transferId", m_upload.id},
+            {"index", m_upload.chunkIndex++},
+            {"data", QString::fromLatin1(chunk.toBase64())},
+        });
+        m_upload.sent += chunk.size();
+        emit uploadProgress(m_upload.name, m_upload.sent, m_upload.totalSize);
+        return;
+    }
+
+    if (m_upload.file.atEnd()) {
+        const QString id = m_upload.id;
+        m_uploadTimer->stop();
+        m_upload.file.close();
+        m_uploadingActive = false;
+        send({{"type", "upload_complete"}, {"transferId", id}});
+    } else {
+        const QString err = m_upload.file.errorString();
+        cancelUpload();
+        emit errorOccurred(QStringLiteral("Read error during upload: %1").arg(err));
+    }
+}
+
+void TowerServer::cancelUpload()
+{
+    m_uploadTimer->stop();
+    if (m_upload.file.isOpen())
+        m_upload.file.close();
+    m_uploadingActive = false;
+    m_upload.id.clear();
+    m_upload.dir.clear();
+    m_upload.name.clear();
+    m_upload.totalSize = 0;
+    m_upload.sent = 0;
+    m_upload.chunkIndex = 0;
 }
 
 void TowerServer::forgetTrustedDevice()
