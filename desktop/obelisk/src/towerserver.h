@@ -6,6 +6,7 @@
 #include <QWebSocket>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUdpSocket>
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QJsonObject>
@@ -62,6 +63,7 @@ public:
 
     static constexpr quint16 kPort = 53211;
     static constexpr quint16 kTcpPort = 53212;
+    static constexpr quint16 kDiscoveryPort = 53213;
     static constexpr int kTokenLifetimeMs = 20000; // matches tokenLifetime in tower_server.dart
 
     static QString uniqueDownloadPath(const QString &name);
@@ -149,6 +151,7 @@ private slots:
     void onBinaryMessageReceived(const QByteArray &message);
     void onSocketDisconnected();
     void onRawTcpConnection(qintptr socketDescriptor);
+    void onDiscoveryDatagram();
 
 private:
     enum class TcpKind { UploadToPhone, PushFromPhone, FetchFromPhone };
@@ -173,6 +176,7 @@ private:
 
     void startTokenRotation();
     void rotateToken();
+    void refreshLocalIp();
     void handleMessage(QWebSocket *socket, const QJsonObject &json);
     void send(const QJsonObject &message);
     void setStatus(Status status);
@@ -183,9 +187,11 @@ private:
 
     QWebSocketServer *m_server = nullptr;
     QTcpServer *m_tcpServer = nullptr;
+    QUdpSocket *m_discoverySocket = nullptr;
     quint16 m_tcpPort = 0;
     QWebSocket *m_activeSocket = nullptr;
     QTimer *m_tokenTimer = nullptr;
+    QTimer *m_ipWatchTimer = nullptr;
 
     QString m_currentToken;
     QString m_localIp;

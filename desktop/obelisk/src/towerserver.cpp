@@ -15,7 +15,9 @@
 #include <QAbstractSocket>
 #include <QMutexLocker>
 #include <QMetaObject>
+#include <QCryptographicHash>
 #include <functional>
+#include <limits>
 
 namespace {
 constexpr qint64 kTcpChunkSize = 1024 * 1024;
@@ -49,19 +51,25 @@ TowerServer::TowerServer(QObject *parent)
     , m_server(new QWebSocketServer(QStringLiteral("Obelisk"),
                                      QWebSocketServer::NonSecureMode, this))
     , m_tcpServer(new RawTcpServer([this](qintptr sd) { onRawTcpConnection(sd); }, this))
+    , m_discoverySocket(new QUdpSocket(this))
     , m_tokenTimer(new QTimer(this))
+    , m_ipWatchTimer(new QTimer(this))
 {
     QSettings settings;
     m_trustedKey = settings.value(QStringLiteral("trusted/key")).toString();
     m_trustedDevice = settings.value(QStringLiteral("trusted/device")).toString();
 
     connect(m_server, &QWebSocketServer::newConnection, this, &TowerServer::onNewConnection);
+    connect(m_discoverySocket, &QUdpSocket::readyRead, this, &TowerServer::onDiscoveryDatagram);
 
     m_tokenTimer->setInterval(kTokenLifetimeMs);
     connect(m_tokenTimer, &QTimer::timeout, this, [this] {
         if (!isBound())
             rotateToken();
     });
+
+    m_ipWatchTimer->setInterval(3000);
+    connect(m_ipWatchTimer, &QTimer::timeout, this, &TowerServer::refreshLocalIp);
 }
 
 TowerServer::~TowerServer()
@@ -76,6 +84,8 @@ TowerServer::~TowerServer()
             delete w.thread;
         }
     }
+    if (m_discoverySocket->isOpen())
+        m_discoverySocket->close();
     if (m_tcpServer->isListening())
         m_tcpServer->close();
     if (m_server->isListening())
@@ -102,6 +112,15 @@ void TowerServer::start()
         qWarning() << "Could not start direct TCP stream server:" << m_tcpServer->errorString();
     }
 
+    if (m_discoverySocket->bind(QHostAddress::AnyIPv4, kDiscoveryPort,
+                                QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
+        qInfo() << "Obelisk UDP discovery listening on port" << kDiscoveryPort;
+    } else {
+        qWarning() << "Could not bind UDP discovery port" << kDiscoveryPort << ":"
+                   << m_discoverySocket->errorString();
+    }
+
+    m_ipWatchTimer->start();
     setStatus(Waiting);
     startTokenRotation();
 }
@@ -134,12 +153,139 @@ QString TowerServer::uniqueDownloadPath(const QString &name)
 
 QString TowerServer::resolveLocalIp()
 {
-    const auto interfaces = QNetworkInterface::allAddresses();
-    for (const QHostAddress &addr : interfaces) {
-        if (addr.protocol() == QAbstractSocket::IPv4Protocol && !addr.isLoopback())
-            return addr.toString();
+    static const QStringList kVirtualPrefixes = {
+        QStringLiteral("tailscale"),
+        QStringLiteral("docker"),
+        QStringLiteral("br-"),
+        QStringLiteral("virbr"),
+        QStringLiteral("veth"),
+        QStringLiteral("wg"),
+        QStringLiteral("tun"),
+        QStringLiteral("tap"),
+        QStringLiteral("utun"),
+        QStringLiteral("zt"),
+        QStringLiteral("vmnet"),
+        QStringLiteral("vboxnet"),
+        QStringLiteral("cni"),
+        QStringLiteral("flannel"),
+        QStringLiteral("kube"),
+        QStringLiteral("podman"),
+    };
+
+    QString bestIp;
+    int bestScore = std::numeric_limits<int>::min();
+
+    const auto interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : interfaces) {
+        const auto flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) ||
+            !flags.testFlag(QNetworkInterface::IsRunning) ||
+            flags.testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+
+        const QString name = iface.name().toLower();
+        bool isVirtual = false;
+        for (const QString &prefix : kVirtualPrefixes) {
+            if (name.startsWith(prefix)) {
+                isVirtual = true;
+                break;
+            }
+        }
+        const bool isUsbTether = name.contains(QLatin1String("usb")) ||
+                                 name.contains(QLatin1String("rndis")) ||
+                                 name.contains(QLatin1String("ncm"));
+        const bool isPhysical = iface.type() == QNetworkInterface::Wifi ||
+                                iface.type() == QNetworkInterface::Ethernet ||
+                                name.startsWith(QLatin1String("wl")) ||
+                                name.startsWith(QLatin1String("en")) ||
+                                name.startsWith(QLatin1String("eth"));
+
+        for (const QNetworkAddressEntry &entry : iface.addressEntries()) {
+            const QHostAddress addr = entry.ip();
+            if (addr.protocol() != QAbstractSocket::IPv4Protocol || addr.isLoopback())
+                continue;
+
+            bool ok = false;
+            const quint32 ipv4 = addr.toIPv4Address(&ok);
+            if (!ok || (ipv4 & 0xFFFF0000u) == 0xA9FE0000u) // skip link-local 169.254/16
+                continue;
+
+            int score = 0;
+            if (isVirtual)
+                score -= 200;
+            if ((ipv4 & 0xFFC00000u) == 0x64400000u) // CGNAT 100.64.0.0/10 (e.g. Tailscale)
+                score -= 150;
+            if (isUsbTether || (ipv4 & 0xFFFFFF00u) == 0xC0A82A00u) // 192.168.42.*
+                score += 120;
+            if (isPhysical)
+                score += 80;
+            if ((ipv4 & 0xFFFF0000u) == 0xC0A80000u || // 192.168.0.0/16
+                (ipv4 & 0xFF000000u) == 0x0A000000u || // 10.0.0.0/8
+                (ipv4 & 0xFFF00000u) == 0xAC100000u) { // 172.16.0.0/12
+                score += 40;
+            }
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestIp = addr.toString();
+            }
+        }
     }
-    return QStringLiteral("127.0.0.1");
+
+    return bestIp.isEmpty() ? QStringLiteral("127.0.0.1") : bestIp;
+}
+
+void TowerServer::refreshLocalIp()
+{
+    const QString nextIp = resolveLocalIp();
+    if (nextIp == m_localIp)
+        return;
+
+    qInfo() << "Obelisk local IP changed:" << m_localIp << "->" << nextIp;
+    m_localIp = nextIp;
+    if (!isBound()) {
+        rotateToken();
+    } else {
+        emit qrPayloadChanged();
+    }
+}
+
+void TowerServer::onDiscoveryDatagram()
+{
+    while (m_discoverySocket->hasPendingDatagrams()) {
+        QByteArray data;
+        data.resize(static_cast<int>(m_discoverySocket->pendingDatagramSize()));
+        QHostAddress senderAddr;
+        quint16 senderPort = 0;
+        if (m_discoverySocket->readDatagram(data.data(), data.size(), &senderAddr, &senderPort) <= 0)
+            continue;
+
+        if (isBound() || m_trustedKey.isEmpty())
+            continue;
+
+        const QJsonDocument doc = QJsonDocument::fromJson(data);
+        if (!doc.isObject())
+            continue;
+
+        const QJsonObject obj = doc.object();
+        if (obj.value("type").toString() != QLatin1String("discover"))
+            continue;
+
+        const QString offeredHash = obj.value("pairKeyHash").toString().toLower();
+        const QString expectedHash = QString::fromLatin1(
+            QCryptographicHash::hash(m_trustedKey.toUtf8(), QCryptographicHash::Sha256).toHex());
+        if (offeredHash.isEmpty() || offeredHash != expectedHash)
+            continue;
+
+        const QByteArray reply = QJsonDocument(QJsonObject{
+            {"type", "discover_reply"},
+            {"port", static_cast<int>(kPort)},
+            {"hostName", QSysInfo::machineHostName()},
+        }).toJson(QJsonDocument::Compact);
+
+        m_discoverySocket->writeDatagram(reply, senderAddr, senderPort);
+    }
 }
 
 void TowerServer::startTokenRotation()
@@ -150,6 +296,7 @@ void TowerServer::startTokenRotation()
 
 void TowerServer::rotateToken()
 {
+    m_localIp = resolveLocalIp();
     m_currentToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
 
     const QJsonObject payload{

@@ -24,6 +24,7 @@ import com.sorcerer.obelisk.capture.ScreenConsentActivity
 import com.sorcerer.obelisk.files.FileManagerHandler
 import com.sorcerer.obelisk.ui.MainActivity
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 class ObeliskService : Service(), ObeliskSocket.Listener {
 
@@ -45,6 +46,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
 
     private lateinit var screenCapture: ScreenCaptureManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val discoveryExecutor = Executors.newSingleThreadExecutor()
     private var stopped = false
     private var currentIp: String? = null
     private var currentPort: Int = 53211
@@ -131,11 +133,30 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             currentIp = ip
             currentPort = port
             usedPairKey = !pairKey.isNullOrBlank()
-            val wsUrl = "ws://$ip:$port/ws"
-            ObeliskState.setIp(ip)
-            ObeliskState.setHost("$ip:$port")
             ObeliskState.setStatus(LinkStatus.CONNECTING)
-            ObeliskSocket.connect(wsUrl, token, pairKey, device)
+
+            if (usedPairKey && !pairKey.isNullOrBlank()) {
+                ObeliskState.setHost("Searching local network…")
+                discoveryExecutor.execute {
+                    val discovered = LanDiscovery.discover(pairKey, timeoutMs = 900)
+                    mainHandler.post {
+                        if (stopped) return@post
+                        val targetIp = discovered?.ip ?: ip
+                        val targetPort = discovered?.port ?: port
+                        currentIp = targetIp
+                        currentPort = targetPort
+                        val wsUrl = "ws://$targetIp:$targetPort/ws"
+                        ObeliskState.setIp(targetIp)
+                        ObeliskState.setHost("$targetIp:$targetPort")
+                        ObeliskSocket.connect(wsUrl, token, pairKey, device)
+                    }
+                }
+            } else {
+                val wsUrl = "ws://$ip:$port/ws"
+                ObeliskState.setIp(ip)
+                ObeliskState.setHost("$ip:$port")
+                ObeliskSocket.connect(wsUrl, token, pairKey, device)
+            }
         }
 
         return START_NOT_STICKY
