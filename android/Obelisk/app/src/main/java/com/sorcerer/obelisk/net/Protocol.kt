@@ -40,6 +40,7 @@ object Protocol {
 
     const val START_SCREEN = "start_screen"
     const val STOP_SCREEN = "stop_screen"
+    const val CHANGE_SCREEN = "change_screen"
     const val SCREEN_PENDING = "screen_pending"
     const val FRAME = "frame"
 

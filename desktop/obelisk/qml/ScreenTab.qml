@@ -10,6 +10,7 @@ Column {
 
     property bool mirroring: false
     property bool awaitingApproval: false
+    property bool hasSource: false
     property string errorText: ""
 
     property int frameRevision: 0
@@ -26,6 +27,7 @@ Column {
             // the query string so the Image element re-fetches from
             // image://frames/current instead of serving its cached copy.
             root.awaitingApproval = false;
+            root.hasSource = true;
             root.errorText = "";
             root.frameRevision += 1;
         }
@@ -39,6 +41,7 @@ Column {
             if (!towerServer.isBound) {
                 root.mirroring = false;
                 root.awaitingApproval = false;
+                root.hasSource = false;
                 root.frameRevision = 0;
             }
         }
@@ -54,6 +57,14 @@ Column {
             towerServer.stopScreen();
             root.frameRevision = 0;
         }
+    }
+
+    function switchSource() {
+        root.mirroring = true;
+        root.awaitingApproval = true;
+        root.errorText = "";
+        root.frameRevision = 0;
+        towerServer.changeScreen();
     }
 
     Component.onDestruction: {
@@ -122,23 +133,49 @@ Column {
             }
         }
 
-        Button {
+        Row {
             anchors.verticalCenter: parent.verticalCenter
             anchors.right: parent.right
             anchors.rightMargin: 16
-            text: root.mirroring ? "\u25A0 Stop Mirroring" : "\u25B6 Start Mirroring"
-            onClicked: root.toggle()
+            spacing: 10
 
-            background: Rectangle {
-                radius: 12
-                color: root.mirroring ? Theme.blood : Theme.arcane
+            Button {
+                visible: towerServer.isBound && (root.mirroring || root.hasSource)
+                text: "\u21C4 Switch Source"
+                onClicked: root.switchSource()
+
+                background: Rectangle {
+                    radius: 12
+                    color: Theme.panelAlt
+                    border.width: 1
+                    border.color: Theme.panelBorder
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: Theme.goldBright
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    leftPadding: 12
+                    rightPadding: 12
+                }
             }
-            contentItem: Text {
-                text: parent.text
-                color: "white"
-                font.weight: Font.DemiBold
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
+
+            Button {
+                text: root.mirroring ? "\u25A0 Stop Mirroring" : "\u25B6 Start Mirroring"
+                onClicked: root.toggle()
+
+                background: Rectangle {
+                    radius: 12
+                    color: root.mirroring ? Theme.blood : Theme.arcane
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: "white"
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
             }
         }
     }

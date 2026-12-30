@@ -52,7 +52,20 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
 
     override fun onCreate() {
         super.onCreate()
-        screenCapture = ScreenCaptureManager(this)
+        screenCapture = ScreenCaptureManager(this).apply {
+            onProjectionStopped = {
+                mainHandler.post {
+                    if (!stopped) {
+                        runCatching {
+                            startForegroundTyped(
+                                buildNotification("Bound to the Obelisk"),
+                                withMediaProjection = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
         ObeliskSocket.setListener(this)
     }
 
@@ -89,6 +102,14 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             }
             ACTION_DENY_PROJECTION -> {
                 cancelScreenPrompt()
+                if (!screenCapture.hasProjection() && !stopped) {
+                    runCatching {
+                        startForegroundTyped(
+                            buildNotification("Bound to the Obelisk"),
+                            withMediaProjection = false
+                        )
+                    }
+                }
                 ObeliskSocket.send(Protocol.error("Screen sharing was declined on the phone."))
                 return START_NOT_STICKY
             }
@@ -219,6 +240,10 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             Protocol.STOP_SCREEN -> {
                 cancelScreenPrompt()
                 screenCapture.stop()
+            }
+            Protocol.CHANGE_SCREEN -> {
+                screenCapture.release()
+                requestOnDemandScreenConsent()
             }
             Protocol.LIST_DIR -> {
                 val path = json.optString("path", "").ifBlank { FileManagerHandler.defaultRoot() }

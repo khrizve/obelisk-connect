@@ -392,6 +392,7 @@ void TowerServer::send(const QJsonObject &message)
 
 void TowerServer::startScreen() { send({{"type", "start_screen"}}); }
 void TowerServer::stopScreen() { send({{"type", "stop_screen"}}); }
+void TowerServer::changeScreen() { send({{"type", "change_screen"}}); }
 
 void TowerServer::listDir(const QString &path) { send({{"type", "list_dir"}, {"path", path}}); }
 

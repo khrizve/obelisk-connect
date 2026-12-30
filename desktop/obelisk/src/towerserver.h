@@ -71,9 +71,10 @@ public slots:
     /// Call once, e.g. from main.cpp after the QML engine is up.
     void start();
 
-    /// Screen chamber controls — sends {"type":"start_screen"} / stop_screen.
+    /// Screen chamber controls — sends {"type":"start_screen"} / stop_screen / change_screen.
     void startScreen();
     void stopScreen();
+    void changeScreen();
 
     /// File Manager chamber controls — see tower_server.dart's listDir/
     /// getFile/getThumbnail. Responses come back asynchronously via the

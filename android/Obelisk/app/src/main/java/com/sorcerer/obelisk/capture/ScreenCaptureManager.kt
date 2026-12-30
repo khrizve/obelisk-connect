@@ -45,12 +45,14 @@ class ScreenCaptureManager(private val context: Context) {
     private val maxPendingSocketBytes = 100 * 1024L
     private val jpegStream = ByteArrayOutputStream(128 * 1024)
 
+    var onProjectionStopped: (() -> Unit)? = null
+
     fun hasProjection(): Boolean = mediaProjection != null
 
     fun initProjection(resultCode: Int, data: Intent) {
         if (mediaProjection != null) {
-            Log.i("ScreenCapture", "initProjection: already have a projection, ignoring re-init")
-            return
+            Log.i("ScreenCapture", "initProjection: replacing existing projection")
+            release()
         }
         try {
             val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -58,11 +60,10 @@ class ScreenCaptureManager(private val context: Context) {
             val callback = object : MediaProjection.Callback() {
                 override fun onStop() {
                     Log.i("ScreenCapture", "MediaProjection stopped by the system")
-                    stop()
-                    mediaProjection = null
-                    projectionCallback = null
+                    releaseInternal(stopProjection = false)
+                    onProjectionStopped?.invoke()
                     ObeliskSocket.send(Protocol.error(
-                        "Screen sharing permission was revoked on the phone. Disconnect and reconnect to grant it again."
+                        "Screen sharing stopped on the phone. Press Start Mirroring to share again."
                     ))
                 }
             }
@@ -83,7 +84,7 @@ class ScreenCaptureManager(private val context: Context) {
         val projection = mediaProjection ?: run {
             Log.w("ScreenCapture", "No MediaProjection - cannot start")
             ObeliskSocket.send(Protocol.error(
-                "No screen capture permission on file. Disconnect and reconnect to grant it."
+                "No screen capture permission on file. Press Start Mirroring to grant screen sharing permission again."
             ))
             return
         }
@@ -120,7 +121,7 @@ class ScreenCaptureManager(private val context: Context) {
         } catch (e: Exception) {
             Log.e("ScreenCapture", "Failed to create virtual display: ${e.message}")
             ObeliskSocket.send(Protocol.error(
-                "Screen capture permission expired — disconnect and reconnect to re-grant it."
+                "Screen capture permission expired. Press Start Mirroring to grant screen sharing permission again."
             ))
             stop()
             return
@@ -271,8 +272,12 @@ class ScreenCaptureManager(private val context: Context) {
         paused = true
     }
 
-    /** Fully tears everything down — call only when the link session ends. */
+    /** Fully tears down the current capture session — call on disconnect or when switching sources. */
     fun release() {
+        releaseInternal(stopProjection = true)
+    }
+
+    private fun releaseInternal(stopProjection: Boolean) {
         paused = true
         displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         displayListener = null
@@ -292,7 +297,9 @@ class ScreenCaptureManager(private val context: Context) {
         if (cb != null) {
             projection?.unregisterCallback(cb)
         }
-        projection?.stop()
+        if (stopProjection) {
+            projection?.stop()
+        }
     }
 
     private fun imageToBitmap(image: android.media.Image): Bitmap {
