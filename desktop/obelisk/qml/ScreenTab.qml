@@ -13,12 +13,26 @@ Column {
     property bool hasSource: false
     property bool fullscreenMode: false
     property bool hudVisible: false
+    property bool h264Active: false
+    property int displayFps: 0
+    property int _fpsFrames: 0
     property string errorText: ""
 
     property int frameRevision: 0
 
     signal toggleFullscreenRequested()
     signal exitFullscreenRequested()
+
+    Timer {
+        id: fpsTimer
+        interval: 1000
+        repeat: true
+        running: root.mirroring
+        onTriggered: {
+            root.displayFps = root._fpsFrames;
+            root._fpsFrames = 0;
+        }
+    }
 
     Timer {
         id: hudHideTimer
@@ -49,13 +63,26 @@ Column {
             // image://frames/current instead of serving its cached copy.
             root.awaitingApproval = false;
             root.hasSource = true;
+            root.h264Active = false;
             root.errorText = "";
             root.frameRevision += 1;
+            root._fpsFrames += 1;
+        }
+        function onFrameDecoded(w, h) {
+            root.awaitingApproval = false;
+            root.hasSource = true;
+            root.h264Active = true;
+            root.errorText = "";
+            root.frameRevision += 1;
+            root._fpsFrames += 1;
         }
         function onErrorOccurred(message) {
             root.awaitingApproval = false;
             root.errorText = message;
             root.mirroring = false;
+            root.h264Active = false;
+            root.displayFps = 0;
+            root._fpsFrames = 0;
             root.frameRevision = 0;
         }
         function onStatusChanged() {
@@ -63,6 +90,9 @@ Column {
                 root.mirroring = false;
                 root.awaitingApproval = false;
                 root.hasSource = false;
+                root.h264Active = false;
+                root.displayFps = 0;
+                root._fpsFrames = 0;
                 root.frameRevision = 0;
                 if (root.fullscreenMode)
                     root.exitFullscreenRequested();
@@ -74,9 +104,14 @@ Column {
         root.mirroring = !root.mirroring;
         root.errorText = "";
         if (root.mirroring) {
+            root.displayFps = 0;
+            root._fpsFrames = 0;
             towerServer.startScreen();
         } else {
             root.awaitingApproval = false;
+            root.h264Active = false;
+            root.displayFps = 0;
+            root._fpsFrames = 0;
             towerServer.stopScreen();
             root.frameRevision = 0;
             if (root.fullscreenMode)
@@ -154,7 +189,12 @@ Column {
                     anchors.centerIn: parent
                     spacing: 4
                     Rectangle { width: 8; height: 8; radius: 4; color: Theme.blood; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: "LIVE"; color: Theme.blood; font.pixelSize: 10; font.bold: true }
+                    Text {
+                        text: root.displayFps > 0 ? ("LIVE \u00B7 " + root.displayFps + " FPS") : "LIVE"
+                        color: Theme.blood
+                        font.pixelSize: 10
+                        font.bold: true
+                    }
                 }
             }
         }
@@ -221,7 +261,7 @@ Column {
                 HoverHandler { id: qualityHover }
                 ToolTip.visible: qualityHover.hovered
                 ToolTip.delay: 400
-                ToolTip.text: "Auto adapts to Wi-Fi speed \u00B7 HD = 1600p/30fps \u00B7 Low = 2.4 GHz friendly"
+                ToolTip.text: "Auto adapts bitrate/fps \u00B7 HD = 1600p 60fps \u00B7 Low = 2.4 GHz 30fps"
             }
 
             Button {
@@ -378,7 +418,12 @@ Column {
                         anchors.centerIn: parent
                         spacing: 4
                         Rectangle { width: 8; height: 8; radius: 4; color: Theme.blood; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: "LIVE"; color: Theme.blood; font.pixelSize: 10; font.bold: true }
+                        Text {
+                        text: root.displayFps > 0 ? ("LIVE \u00B7 " + root.displayFps + " FPS") : "LIVE"
+                        color: Theme.blood
+                        font.pixelSize: 10
+                        font.bold: true
+                    }
                     }
                 }
 

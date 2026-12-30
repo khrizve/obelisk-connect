@@ -23,6 +23,9 @@ public:
     // each time TowerServer::frameReceived fires.
     Q_INVOKABLE void setBytes(const QByteArray &jpegBytes);
 
+    // Direct decoded QImage path for hardware H.264 mirroring.
+    void setImage(const QImage &image);
+
     QImage requestImage(const QString &id, QSize *size, const QSize &requestedSize) override;
 
 private:

@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QJsonObject>
+#include <QImage>
 #include <QFile>
 #include <QHash>
 #include <QList>
@@ -46,6 +47,7 @@ class TowerServer : public QObject
     Q_PROPERTY(QString trustedDevice READ trustedDevice NOTIFY trustedDeviceChanged)
     Q_PROPERTY(bool hasTrustedDevice READ hasTrustedDevice NOTIFY trustedDeviceChanged)
     Q_PROPERTY(QString screenQuality READ screenQuality WRITE setScreenQuality NOTIFY screenQualityChanged)
+    Q_PROPERTY(bool h264Supported READ h264Supported CONSTANT)
 
 public:
     enum Status { Waiting, Connected, Disconnected };
@@ -62,6 +64,13 @@ public:
     QString trustedDevice() const { return m_trustedDevice; }
     bool hasTrustedDevice() const { return !m_trustedKey.isEmpty(); }
     QString screenQuality() const { return m_screenQuality; }
+    bool h264Supported() const {
+#ifdef OBELISK_HAS_FFMPEG
+        return true;
+#else
+        return false;
+#endif
+    }
 
     static constexpr quint16 kPort = 53211;
     static constexpr quint16 kTcpPort = 53212;
@@ -118,6 +127,13 @@ signals:
     /// the JPEG itself is already sized to match).
     void frameReceived(const QByteArray &jpegBytes, int width, int height);
 
+    /// Decoded video frame from the hardware H.264 TCP mirroring stream.
+    void frameImageReceived(const QImage &image);
+
+    /// Lightweight notification for QML after frameProvider updates (avoids
+    /// marshalling QImage into JavaScript on every frame).
+    void frameDecoded(int width, int height);
+
     /// A call state transition: state is "ringing" | "offhook" | "idle".
     /// atEpochMs is stamped on receipt here (QDateTime::currentMSecsSinceEpoch()),
     /// matching CallEvent.fromJson's `at: DateTime.now()` in the Dart model —
@@ -158,7 +174,7 @@ private slots:
     void onDiscoveryDatagram();
 
 private:
-    enum class TcpKind { UploadToPhone, PushFromPhone, FetchFromPhone };
+    enum class TcpKind { UploadToPhone, PushFromPhone, FetchFromPhone, ScreenStream };
 
     struct PendingTcpTransfer {
         TcpKind kind = TcpKind::UploadToPhone;
@@ -171,6 +187,7 @@ private:
         qint64 totalSize = 0;
         int batchIndex = 1;
         int batchTotal = 1;
+        std::shared_ptr<std::atomic<bool>> streamCancel;
     };
 
     struct WorkerHandle {
@@ -186,6 +203,8 @@ private:
     void setStatus(Status status);
     void runTcpWorker(qintptr socketDescriptor, std::shared_ptr<std::atomic<bool>> cancelFlag);
     void cancelAllTransfers();
+    void cancelScreenStream();
+    void sendScreenCommand(const QString &type);
     bool hasActiveUpload() const;
     static QString resolveLocalIp();
 
@@ -221,4 +240,5 @@ private:
     QHash<QString, PendingTcpTransfer> m_pendingTcp;
     QList<WorkerHandle> m_tcpWorkers;
     std::atomic<int> m_activeUploadCount{0};
+    std::shared_ptr<std::atomic<bool>> m_screenCancelFlag;
 };

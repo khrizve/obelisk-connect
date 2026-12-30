@@ -48,6 +48,10 @@ int main(int argc, char *argv[])
                       [frameProvider](const QByteArray &jpegBytes, int, int) {
                           frameProvider->setBytes(jpegBytes);
                       });
+    QObject::connect(&towerServer, &TowerServer::frameImageReceived, frameProvider,
+                      [frameProvider](const QImage &image) {
+                          frameProvider->setImage(image);
+                      });
 
     engine.rootContext()->setContextProperty(QStringLiteral("towerServer"), &towerServer);
     engine.rootContext()->setContextProperty(QStringLiteral("fileManager"), &fileManager);

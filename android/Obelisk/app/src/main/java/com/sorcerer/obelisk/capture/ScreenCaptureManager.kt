@@ -63,6 +63,9 @@ class ScreenCaptureManager(private val context: Context) {
     private var reusableBitmap: Bitmap? = null
     private val jpegStream = ByteArrayOutputStream(128 * 1024)
 
+    @Volatile private var h264Encoder: H264ScreenEncoder? = null
+    private var h264ModeSnapshot: QualityMode? = null
+
     @Volatile var qualityMode: QualityMode = QualityMode.AUTO
         private set
     @Volatile private var autoTier: Int = 0
@@ -71,6 +74,19 @@ class ScreenCaptureManager(private val context: Context) {
     private var lastTierChangeAt: Long = 0L
 
     var onProjectionStopped: (() -> Unit)? = null
+
+    private data class H264Profile(
+        val longEdge: Int,
+        val bitrateBps: Int,
+        val fps: Int,
+        val autoAdapt: Boolean
+    )
+
+    private fun h264ProfileFor(mode: QualityMode): H264Profile = when (mode) {
+        QualityMode.HD -> H264Profile(1600, 8_000_000, 60, false)
+        QualityMode.LOW -> H264Profile(960, 1_800_000, 30, false)
+        QualityMode.AUTO -> H264Profile(1600, 6_000_000, 60, true)
+    }
 
     private fun activeProfile(): CaptureProfile = when (qualityMode) {
         QualityMode.HD -> PROFILE_HD
@@ -84,6 +100,7 @@ class ScreenCaptureManager(private val context: Context) {
             "low" -> QualityMode.LOW
             else -> QualityMode.AUTO
         }
+        val prevMode = qualityMode
         qualityMode = nextMode
         backpressureStreak = 0
         cleanFrameStreak = 0
@@ -92,6 +109,20 @@ class ScreenCaptureManager(private val context: Context) {
             autoTier = 0
         }
         Log.i("ScreenCapture", "Quality mode set to $nextMode (tier=$autoTier)")
+
+        val enc = h264Encoder
+        if (enc != null) {
+            val prevLow = (prevMode == QualityMode.LOW)
+            val nextLow = (nextMode == QualityMode.LOW)
+            val prof = h264ProfileFor(nextMode)
+            if (prevLow != nextLow) {
+                handler?.post { resizeCaptureIfNeeded() }
+            } else {
+                h264ModeSnapshot = nextMode
+                enc.updateTargetBitrate(prof.bitrateBps, prof.autoAdapt)
+            }
+            return
+        }
         handler?.post { resizeCaptureIfNeeded() }
     }
 
@@ -128,7 +159,12 @@ class ScreenCaptureManager(private val context: Context) {
         return Handler(context.mainLooper)
     }
 
-    fun start() {
+    fun start(
+        pcIp: String? = null,
+        codec: String? = null,
+        transferId: String? = null,
+        tcpPort: Int = 0
+    ) {
         val projection = mediaProjection ?: run {
             Log.w("ScreenCapture", "No MediaProjection - cannot start")
             ObeliskSocket.send(Protocol.error(
@@ -137,24 +173,81 @@ class ScreenCaptureManager(private val context: Context) {
             return
         }
 
-        if (virtualDisplay != null) {
-            // Android 14+ throws if createVirtualDisplay() is called a second
-            // time on the same MediaProjection instance, so a Stop→Start
-            // toggle must reuse the existing display rather than recreate
-            // it. Just resume frame delivery.
-            paused = false
-            return
+        val metrics = currentDisplayMetrics() ?: return
+        ensureHandlerThread()
+        paused = false
+
+        // Prefer zero-copy hardware H.264 over direct raw TCP when negotiated.
+        if (codec == "h264" && !pcIp.isNullOrBlank() && !transferId.isNullOrBlank() && tcpPort > 0) {
+            stopH264Encoder()
+            val prof = h264ProfileFor(qualityMode)
+            val (rawW, rawH) = downscaledDimensions(metrics, prof.longEdge)
+            val w = H264ScreenEncoder.align16(rawW)
+            val h = H264ScreenEncoder.align16(rawH)
+
+            try {
+                val encoder = H264ScreenEncoder(
+                    pcIp = pcIp,
+                    tcpPort = tcpPort,
+                    transferId = transferId,
+                    initialAutoAdapt = prof.autoAdapt,
+                    onUnexpectedStop = { reason ->
+                        Log.w("ScreenCapture", "H.264 encoder stopped unexpectedly: $reason")
+                        if (h264Encoder != null) {
+                            h264Encoder = null
+                            h264ModeSnapshot = null
+                            virtualDisplay?.surface = null
+                        }
+                    }
+                )
+                val surface = encoder.start(w, h, prof.bitrateBps, prof.fps)
+                h264Encoder = encoder
+                h264ModeSnapshot = qualityMode
+                frameWidth = w
+                frameHeight = h
+
+                if (virtualDisplay == null) {
+                    virtualDisplay = projection.createVirtualDisplay(
+                        "ObeliskCapture",
+                        w, h, metrics.densityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        surface, null, handler
+                    )
+                } else {
+                    virtualDisplay?.resize(w, h, metrics.densityDpi)
+                    virtualDisplay?.surface = surface
+                }
+
+                // Close unused JPEG reader if we switched from JPEG -> H.264.
+                imageReader?.close()
+                imageReader = null
+
+                registerOrientationListener()
+                Log.i("ScreenCapture", "Started H.264 mirroring ${w}x${h} @ ${prof.fps}fps (mode=$qualityMode)")
+                return
+            } catch (e: Exception) {
+                Log.w("ScreenCapture", "H.264 start failed (${e.message}), falling back to JPEG")
+                stopH264Encoder()
+            }
         }
 
-        val metrics = currentDisplayMetrics() ?: return
+        // JPEG fallback path.
+        stopH264Encoder()
 
         val (w, h) = downscaledDimensions(metrics, activeProfile().longEdge)
         frameWidth = w
         frameHeight = h
 
-        handlerThread = HandlerThread("RuneScreenCapture").also { it.start() }
-        handler = Handler(handlerThread!!.looper)
-        paused = false
+        if (virtualDisplay != null) {
+            if (imageReader == null) {
+                val reader = ImageReader.newInstance(frameWidth, frameHeight, android.graphics.PixelFormat.RGBA_8888, 4)
+                imageReader = reader
+                virtualDisplay?.resize(frameWidth, frameHeight, metrics.densityDpi)
+                virtualDisplay?.surface = reader.surface
+                reader.setOnImageAvailableListener(imageAvailableListener(), handler)
+            }
+            return
+        }
 
         try {
             val reader = ImageReader.newInstance(frameWidth, frameHeight, android.graphics.PixelFormat.RGBA_8888, 4)
@@ -177,6 +270,20 @@ class ScreenCaptureManager(private val context: Context) {
 
         imageReader!!.setOnImageAvailableListener(imageAvailableListener(), handler)
         registerOrientationListener()
+    }
+
+    private fun ensureHandlerThread() {
+        if (handlerThread == null || handler == null) {
+            handlerThread = HandlerThread("RuneScreenCapture").also { it.start() }
+            handler = Handler(handlerThread!!.looper)
+        }
+    }
+
+    private fun stopH264Encoder() {
+        val enc = h264Encoder
+        h264Encoder = null
+        h264ModeSnapshot = null
+        enc?.stop()
     }
 
     /**
@@ -212,6 +319,29 @@ class ScreenCaptureManager(private val context: Context) {
     private fun resizeCaptureIfNeeded() {
         if (virtualDisplay == null) return // not currently capturing
         val metrics = currentDisplayMetrics() ?: return
+
+        val enc = h264Encoder
+        if (enc != null) {
+            val prof = h264ProfileFor(qualityMode)
+            val (rawW, rawH) = downscaledDimensions(metrics, prof.longEdge)
+            val newW = H264ScreenEncoder.align16(rawW)
+            val newH = H264ScreenEncoder.align16(rawH)
+            if (newW == frameWidth && newH == frameHeight && h264ModeSnapshot == qualityMode) return
+
+            try {
+                val newSurface = enc.reconfigure(newW, newH, prof.bitrateBps, prof.fps, prof.autoAdapt)
+                frameWidth = newW
+                frameHeight = newH
+                h264ModeSnapshot = qualityMode
+                virtualDisplay?.resize(newW, newH, metrics.densityDpi)
+                virtualDisplay?.surface = newSurface
+                Log.i("ScreenCapture", "Resized H.264 capture to ${newW}x${newH} (mode=$qualityMode)")
+            } catch (e: Exception) {
+                Log.e("ScreenCapture", "Failed to resize H.264 capture: ${e.message}")
+            }
+            return
+        }
+
         val targetLongEdge = activeProfile().longEdge
         val (newWidth, newHeight) = downscaledDimensions(metrics, targetLongEdge)
 
@@ -365,6 +495,10 @@ class ScreenCaptureManager(private val context: Context) {
      * same MediaProjection instance. */
     fun stop() {
         paused = true
+        if (h264Encoder != null) {
+            virtualDisplay?.surface = null
+            stopH264Encoder()
+        }
     }
 
     /** Fully tears down the current capture session — call on disconnect or when switching sources. */
@@ -378,6 +512,8 @@ class ScreenCaptureManager(private val context: Context) {
         backpressureStreak = 0
         cleanFrameStreak = 0
         lastTierChangeAt = 0L
+        virtualDisplay?.surface = null
+        stopH264Encoder()
         displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         displayListener = null
         virtualDisplay?.release()

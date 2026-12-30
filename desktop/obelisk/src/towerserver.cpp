@@ -1,4 +1,5 @@
 #include "towerserver.h"
+#include "h264decoder.h"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -16,6 +17,7 @@
 #include <QMutexLocker>
 #include <QMetaObject>
 #include <QCryptographicHash>
+#include <QtEndian>
 #include <functional>
 #include <limits>
 
@@ -541,9 +543,62 @@ void TowerServer::send(const QJsonObject &message)
     }
 }
 
-void TowerServer::startScreen() { send({{"type", "start_screen"}, {"mode", m_screenQuality}}); }
-void TowerServer::stopScreen() { send({{"type", "stop_screen"}}); }
-void TowerServer::changeScreen() { send({{"type", "change_screen"}, {"mode", m_screenQuality}}); }
+void TowerServer::cancelScreenStream()
+{
+    if (m_screenCancelFlag) {
+        m_screenCancelFlag->store(true);
+        m_screenCancelFlag.reset();
+    }
+    QMutexLocker locker(&m_pendingMutex);
+    for (auto it = m_pendingTcp.begin(); it != m_pendingTcp.end();) {
+        if (it->kind == TcpKind::ScreenStream) {
+            it = m_pendingTcp.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void TowerServer::sendScreenCommand(const QString &type)
+{
+    cancelScreenStream();
+
+    QJsonObject msg{
+        {"type", type},
+        {"mode", m_screenQuality},
+    };
+
+#ifdef OBELISK_HAS_FFMPEG
+    if (m_tcpPort > 0 && m_activeSocket) {
+        const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        auto streamCancel = std::make_shared<std::atomic<bool>>(false);
+        m_screenCancelFlag = streamCancel;
+
+        PendingTcpTransfer pending;
+        pending.kind = TcpKind::ScreenStream;
+        pending.id = id;
+        pending.streamCancel = streamCancel;
+        {
+            QMutexLocker locker(&m_pendingMutex);
+            m_pendingTcp.insert(id, pending);
+        }
+
+        msg.insert(QStringLiteral("codec"), QStringLiteral("h264"));
+        msg.insert(QStringLiteral("transferId"), id);
+        msg.insert(QStringLiteral("tcpPort"), static_cast<int>(m_tcpPort));
+    }
+#endif
+
+    send(msg);
+}
+
+void TowerServer::startScreen() { sendScreenCommand(QStringLiteral("start_screen")); }
+void TowerServer::stopScreen()
+{
+    cancelScreenStream();
+    send({{"type", "stop_screen"}});
+}
+void TowerServer::changeScreen() { sendScreenCommand(QStringLiteral("change_screen")); }
 
 void TowerServer::setScreenQuality(const QString &mode)
 {
@@ -759,6 +814,82 @@ void TowerServer::runTcpWorker(qintptr socketDescriptor, std::shared_ptr<std::at
         m_pendingTcp.erase(it);
     }
 
+    if (info.kind == TcpKind::ScreenStream) {
+        socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
+
+        H264Decoder decoder;
+        if (!decoder.init()) {
+            socket.abort();
+            return;
+        }
+
+        auto isCanceled = [&]() -> bool {
+            return cancelFlag->load() || (info.streamCancel && info.streamCancel->load());
+        };
+
+        auto pendingGui = std::make_shared<std::atomic<int>>(0);
+        QByteArray streamBuf = trailing;
+        qsizetype offset = 0;
+
+        auto ensureBytes = [&](qsizetype need) -> bool {
+            while ((streamBuf.size() - offset) < need) {
+                if (isCanceled())
+                    return false;
+                if (socket.bytesAvailable() > 0) {
+                    if (offset > 256 * 1024 || offset == streamBuf.size()) {
+                        streamBuf.remove(0, offset);
+                        offset = 0;
+                    }
+                    streamBuf.append(socket.readAll());
+                    continue;
+                }
+                if (socket.state() != QAbstractSocket::ConnectedState)
+                    return false;
+                socket.waitForReadyRead(100);
+            }
+            return true;
+        };
+
+        qInfo() << "H.264 screen stream worker started";
+        while (!isCanceled()) {
+            if (!ensureBytes(4))
+                break;
+
+            const quint32 len = qFromBigEndian<quint32>(
+                reinterpret_cast<const uchar *>(streamBuf.constData() + offset));
+            if (len == 0 || len > 8u * 1024u * 1024u) {
+                qWarning() << "H.264 stream invalid frame length:" << len;
+                break;
+            }
+            if (!ensureBytes(4 + static_cast<qsizetype>(len)))
+                break;
+
+            const auto *nalPtr = reinterpret_cast<const uint8_t *>(streamBuf.constData() + offset + 4);
+            QImage frameImg;
+            const bool decoded = decoder.decode(nalPtr, static_cast<int>(len), frameImg);
+            offset += 4 + static_cast<qsizetype>(len);
+            if (offset > 256 * 1024 || offset == streamBuf.size()) {
+                streamBuf.remove(0, offset);
+                offset = 0;
+            }
+
+            if (decoded && !frameImg.isNull() && pendingGui->load() < 2) {
+                pendingGui->fetch_add(1);
+                const int fw = frameImg.width();
+                const int fh = frameImg.height();
+                QMetaObject::invokeMethod(this, [this, frameImg, fw, fh, pendingGui]() {
+                    emit frameImageReceived(frameImg);
+                    emit frameDecoded(fw, fh);
+                    pendingGui->fetch_sub(1);
+                }, Qt::QueuedConnection);
+            }
+        }
+
+        socket.abort();
+        qInfo() << "H.264 screen stream worker ended";
+        return;
+    }
+
     QByteArray buf(kTcpChunkSize, Qt::Uninitialized);
     QElapsedTimer speedTimer;
     speedTimer.start();
@@ -796,6 +927,8 @@ void TowerServer::runTcpWorker(qintptr socketDescriptor, std::shared_ptr<std::at
                 break;
             case TcpKind::FetchFromPhone:
                 emit fileProgress(info.remotePath, sentNow, info.totalSize, bpsNow);
+                break;
+            case TcpKind::ScreenStream:
                 break;
             }
         }, Qt::QueuedConnection);
@@ -992,6 +1125,7 @@ void TowerServer::runTcpWorker(qintptr socketDescriptor, std::shared_ptr<std::at
 
 void TowerServer::cancelAllTransfers()
 {
+    cancelScreenStream();
     {
         QMutexLocker locker(&m_pendingMutex);
         m_pendingTcp.clear();

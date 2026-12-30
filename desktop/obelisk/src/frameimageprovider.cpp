@@ -15,6 +15,15 @@ void FrameImageProvider::setBytes(const QByteArray &jpegBytes)
     m_current = decoded;
 }
 
+void FrameImageProvider::setImage(const QImage &image)
+{
+    if (image.isNull())
+        return;
+
+    QMutexLocker locker(&m_mutex);
+    m_current = image;
+}
+
 QImage FrameImageProvider::requestImage(const QString &id, QSize *size, const QSize &requestedSize)
 {
     Q_UNUSED(id);

@@ -51,6 +51,9 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     private var currentIp: String? = null
     private var currentPort: Int = 53211
     private var usedPairKey: Boolean = false
+    private var pendingScreenCodec: String? = null
+    private var pendingScreenTransferId: String? = null
+    private var pendingScreenTcpPort: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -94,7 +97,13 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
                     )
                     try {
                         screenCapture.initProjection(resultCode, projData)
-                        screenCapture.start()
+                        val codec = pendingScreenCodec
+                        val transferId = pendingScreenTransferId
+                        val tcpPort = pendingScreenTcpPort
+                        pendingScreenCodec = null
+                        pendingScreenTransferId = null
+                        pendingScreenTcpPort = 0
+                        screenCapture.start(currentIp, codec, transferId, tcpPort)
                     } catch (e: Exception) {
                         android.util.Log.e("ObeliskService", "initProjection crashed: ${e.message}")
                         ObeliskSocket.send(Protocol.error("Screen capture setup failed: ${e.message}"))
@@ -192,6 +201,9 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         stopped = true
 
         cancelScreenPrompt()
+        pendingScreenCodec = null
+        pendingScreenTransferId = null
+        pendingScreenTcpPort = 0
         FileManagerHandler.cancelAllUploads(this)
         ObeliskSocket.setListener(null)
         screenCapture.release()
@@ -254,19 +266,34 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             Protocol.START_SCREEN -> {
                 val mode = json.optString("mode")
                 if (mode.isNotBlank()) screenCapture.setQualityMode(mode)
+                val codec = json.optString("codec").ifBlank { null }
+                val transferId = json.optString("transferId").ifBlank { null }
+                val tcpPort = json.optInt("tcpPort", 0)
                 if (screenCapture.hasProjection()) {
-                    screenCapture.start()
+                    pendingScreenCodec = null
+                    pendingScreenTransferId = null
+                    pendingScreenTcpPort = 0
+                    screenCapture.start(currentIp, codec, transferId, tcpPort)
                 } else {
+                    pendingScreenCodec = codec
+                    pendingScreenTransferId = transferId
+                    pendingScreenTcpPort = tcpPort
                     requestOnDemandScreenConsent()
                 }
             }
             Protocol.STOP_SCREEN -> {
                 cancelScreenPrompt()
+                pendingScreenCodec = null
+                pendingScreenTransferId = null
+                pendingScreenTcpPort = 0
                 screenCapture.stop()
             }
             Protocol.CHANGE_SCREEN -> {
                 val mode = json.optString("mode")
                 if (mode.isNotBlank()) screenCapture.setQualityMode(mode)
+                pendingScreenCodec = json.optString("codec").ifBlank { null }
+                pendingScreenTransferId = json.optString("transferId").ifBlank { null }
+                pendingScreenTcpPort = json.optInt("tcpPort", 0)
                 screenCapture.release()
                 requestOnDemandScreenConsent()
             }
