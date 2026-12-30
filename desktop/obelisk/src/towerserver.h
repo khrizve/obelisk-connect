@@ -32,6 +32,8 @@ class TowerServer : public QObject
     Q_PROPERTY(Status status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceNameChanged)
     Q_PROPERTY(bool isBound READ isBound NOTIFY statusChanged)
+    Q_PROPERTY(QString trustedDevice READ trustedDevice NOTIFY trustedDeviceChanged)
+    Q_PROPERTY(bool hasTrustedDevice READ hasTrustedDevice NOTIFY trustedDeviceChanged)
 
 public:
     enum Status { Waiting, Connected, Disconnected };
@@ -45,6 +47,8 @@ public:
     Status status() const { return m_status; }
     QString deviceName() const { return m_deviceName; }
     bool isBound() const { return m_activeSocket != nullptr; }
+    QString trustedDevice() const { return m_trustedDevice; }
+    bool hasTrustedDevice() const { return !m_trustedKey.isEmpty(); }
 
     static constexpr quint16 kPort = 53211;
     static constexpr int kTokenLifetimeMs = 20000; // matches tokenLifetime in tower_server.dart
@@ -70,10 +74,15 @@ public slots:
     /// fresh sigil, same as the Dart sever().
     void sever();
 
+    /// Revokes the saved trusted pairing key and drops any active link.
+    void forgetTrustedDevice();
+
 signals:
     void qrPayloadChanged();
     void statusChanged();
     void deviceNameChanged();
+    void trustedDeviceChanged();
+    void screenApprovalPending();
 
     /// One JPEG frame of the mirrored screen. width/height are the
     /// reported source-display dimensions (for aspect-ratio bookkeeping;
@@ -130,6 +139,8 @@ private:
     QString m_localIp;
     QString m_qrPayload;
     QString m_deviceName;
+    QString m_trustedKey;
+    QString m_trustedDevice;
     Status m_status = Waiting;
 
     /// Tracks one chunked file transfer in progress, keyed by remote path —

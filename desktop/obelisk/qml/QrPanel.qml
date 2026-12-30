@@ -351,6 +351,51 @@ Rectangle {
                 font.pixelSize: 14
                 color: Theme.textMuted
             }
+
+            Item { width: 1; height: towerServer.hasTrustedDevice ? 16 : 0 }
+
+            Rectangle {
+                visible: towerServer.hasTrustedDevice
+                anchors.horizontalCenter: parent.horizontalCenter
+                radius: 16
+                height: 32
+                width: trustedRow.implicitWidth + 24
+                color: Theme.panel
+                border.color: Theme.panelBorder
+                border.width: 1
+
+                Row {
+                    id: trustedRow
+                    anchors.centerIn: parent
+                    spacing: 10
+
+                    Text {
+                        text: "Trusted: " + (towerServer.trustedDevice.length > 0 ? towerServer.trustedDevice : "Phone") + " \u00B7 1-tap rebind ready"
+                        color: Theme.textMuted
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Text {
+                        text: "Forget"
+                        color: forgetUnboundMouse.containsMouse ? Theme.blood : Theme.goldBright
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        MouseArea {
+                            id: forgetUnboundMouse
+                            anchors.fill: parent
+                            anchors.margins: -6
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: towerServer.forgetTrustedDevice()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -605,49 +650,83 @@ Rectangle {
 
             Item { width: 1; height: 28 }
 
-            // Sever the Link button
-            Rectangle {
-                id: severBtn
+            // Sever the Link + Forget Device actions
+            Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                height: 44
-                width: severRow.implicitWidth + 44
-                radius: 22
-                color: severMouse.containsMouse
-                       ? Qt.rgba(Theme.blood.r, Theme.blood.g, Theme.blood.b, 0.28)
-                       : Qt.rgba(Theme.blood.r, Theme.blood.g, Theme.blood.b, 0.12)
-                border.width: 1.2
-                border.color: severMouse.containsMouse
-                              ? Theme.blood
-                              : Qt.rgba(Theme.blood.r, Theme.blood.g, Theme.blood.b, 0.55)
+                spacing: 12
 
-                Behavior on color { ColorAnimation { duration: 140 } }
+                Rectangle {
+                    id: severBtn
+                    height: 44
+                    width: severRow.implicitWidth + 44
+                    radius: 22
+                    color: severMouse.containsMouse
+                           ? Qt.rgba(Theme.blood.r, Theme.blood.g, Theme.blood.b, 0.28)
+                           : Qt.rgba(Theme.blood.r, Theme.blood.g, Theme.blood.b, 0.12)
+                    border.width: 1.2
+                    border.color: severMouse.containsMouse
+                                  ? Theme.blood
+                                  : Qt.rgba(Theme.blood.r, Theme.blood.g, Theme.blood.b, 0.55)
 
-                Row {
-                    id: severRow
-                    anchors.centerIn: parent
-                    spacing: 8
-                    Text {
-                        text: "\u23FB"
-                        color: severMouse.containsMouse ? "white" : Theme.blood
-                        font.pixelSize: 13
-                        anchors.verticalCenter: parent.verticalCenter
+                    Behavior on color { ColorAnimation { duration: 140 } }
+
+                    Row {
+                        id: severRow
+                        anchors.centerIn: parent
+                        spacing: 8
+                        Text {
+                            text: "\u23FB"
+                            color: severMouse.containsMouse ? "white" : Theme.blood
+                            font.pixelSize: 13
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            text: "Sever the Link"
+                            color: severMouse.containsMouse ? "white" : Theme.textPrimary
+                            font.family: Theme.bodyFont
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
                     }
-                    Text {
-                        text: "Sever the Link"
-                        color: severMouse.containsMouse ? "white" : Theme.textPrimary
-                        font.family: Theme.bodyFont
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                        anchors.verticalCenter: parent.verticalCenter
+
+                    MouseArea {
+                        id: severMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: towerServer.sever()
                     }
                 }
 
-                MouseArea {
-                    id: severMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: towerServer.sever()
+                Rectangle {
+                    visible: towerServer.hasTrustedDevice
+                    height: 44
+                    width: forgetBoundText.implicitWidth + 32
+                    radius: 22
+                    color: forgetBoundMouse.containsMouse ? Theme.panelAlt : "transparent"
+                    border.width: 1
+                    border.color: forgetBoundMouse.containsMouse ? Theme.panelBorder : Qt.rgba(Theme.panelBorder.r, Theme.panelBorder.g, Theme.panelBorder.b, 0.6)
+
+                    Behavior on color { ColorAnimation { duration: 140 } }
+
+                    Text {
+                        id: forgetBoundText
+                        anchors.centerIn: parent
+                        text: "Forget Device"
+                        color: forgetBoundMouse.containsMouse ? Theme.blood : Theme.textMuted
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: forgetBoundMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: towerServer.forgetTrustedDevice()
+                    }
                 }
             }
         }

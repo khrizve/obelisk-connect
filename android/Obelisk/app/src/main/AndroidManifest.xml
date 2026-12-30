@@ -49,6 +49,12 @@
             android:exported="false"
             android:theme="@style/Theme.Obelisk" />
 
+        <activity
+            android:name=".capture.ScreenConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.Obelisk.Transparent" />
+
         <service
             android:name=".net.ObeliskService"
             android:exported="false"

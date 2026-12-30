@@ -16,9 +16,10 @@ object ObeliskSocket {
     private const val TAG = "ObeliskSocket"
 
     interface Listener {
-        fun onAuthOk()
+        fun onAuthOk(pairKey: String?, hostName: String?)
         fun onAuthFail(reason: String?)
         fun onCommand(type: String, json: org.json.JSONObject)
+        fun onFailure(reason: String)
         fun onClosed()
     }
 
@@ -26,6 +27,7 @@ object ObeliskSocket {
     private var webSocket: WebSocket? = null
     private var listener: Listener? = null
     private var pendingToken: String? = null
+    private var pendingPairKey: String? = null
     private var pendingDevice: String? = null
     private val preAuthQueue = mutableListOf<String>()
 
@@ -36,9 +38,10 @@ object ObeliskSocket {
         listener = l
     }
 
-    fun connect(url: String, token: String, deviceName: String) {
+    fun connect(url: String, token: String?, pairKey: String?, deviceName: String) {
         disconnect()
         pendingToken = token
+        pendingPairKey = pairKey
         pendingDevice = deviceName
 
         val httpClient = OkHttpClient.Builder()
@@ -58,7 +61,7 @@ object ObeliskSocket {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (webSocket !== this@ObeliskSocket.webSocket) return
                 Log.i(TAG, "Socket opened, sending auth")
-                webSocket.send(Protocol.auth(pendingToken ?: "", pendingDevice ?: "unknown"))
+                webSocket.send(Protocol.auth(pendingToken, pendingPairKey, pendingDevice ?: "unknown"))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -86,7 +89,7 @@ object ObeliskSocket {
                 Log.e(TAG, "Socket failure: ${t.message}")
                 this@ObeliskSocket.webSocket = null
                 isConnected = false
-                listener?.onClosed()
+                listener?.onFailure(t.message ?: "Connection failed")
             }
         })
     }
@@ -97,7 +100,9 @@ object ObeliskSocket {
             Protocol.AUTH_OK -> {
                 isConnected = true
                 flushPreAuthQueue()
-                listener?.onAuthOk()
+                val pairKey = json.optString("pairKey").ifBlank { null }
+                val hostName = json.optString("hostName").ifBlank { null }
+                listener?.onAuthOk(pairKey, hostName)
             }
             Protocol.AUTH_FAIL -> {
                 isConnected = false

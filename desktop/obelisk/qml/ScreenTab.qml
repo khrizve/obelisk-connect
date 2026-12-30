@@ -9,24 +9,38 @@ Column {
     spacing: 0
 
     property bool mirroring: false
+    property bool awaitingApproval: false
     property string errorText: ""
 
     property int frameRevision: 0
 
     Connections {
         target: towerServer
+        function onScreenApprovalPending() {
+            root.awaitingApproval = true;
+            root.errorText = "";
+        }
         function onFrameReceived(jpegBytes, w, h) {
             // FrameImageProvider's backing QImage is already updated in
             // C++ (main.cpp connects this same signal). Here we just bump
             // the query string so the Image element re-fetches from
             // image://frames/current instead of serving its cached copy.
+            root.awaitingApproval = false;
             root.errorText = "";
             root.frameRevision += 1;
         }
         function onErrorOccurred(message) {
+            root.awaitingApproval = false;
             root.errorText = message;
             root.mirroring = false;
             root.frameRevision = 0;
+        }
+        function onStatusChanged() {
+            if (!towerServer.isBound) {
+                root.mirroring = false;
+                root.awaitingApproval = false;
+                root.frameRevision = 0;
+            }
         }
     }
 
@@ -36,6 +50,7 @@ Column {
         if (root.mirroring) {
             towerServer.startScreen();
         } else {
+            root.awaitingApproval = false;
             towerServer.stopScreen();
             root.frameRevision = 0;
         }
@@ -153,10 +168,25 @@ Column {
             visible: root.mirroring && root.frameRevision > 0
         }
 
-        BusyIndicator {
+        Column {
             anchors.centerIn: parent
-            running: root.mirroring && root.frameRevision === 0 && root.errorText.length === 0
-            visible: running
+            spacing: 12
+            visible: root.mirroring && root.frameRevision === 0 && root.errorText.length === 0
+
+            BusyIndicator {
+                anchors.horizontalCenter: parent.horizontalCenter
+                running: parent.visible
+            }
+
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: root.awaitingApproval
+                text: "Approve screen sharing on your phone\u2026"
+                font.italic: true
+                font.family: Theme.bodyFont
+                font.pixelSize: 13
+                color: Theme.goldBright
+            }
         }
 
         Column {

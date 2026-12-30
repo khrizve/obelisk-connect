@@ -63,6 +63,16 @@ class MainActivity : AppCompatActivity() {
         refreshNavBadges()
     }
 
+    override fun onStart() {
+        super.onStart()
+        ObeliskState.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        ObeliskState.isAppInForeground = false
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshNavBadges()

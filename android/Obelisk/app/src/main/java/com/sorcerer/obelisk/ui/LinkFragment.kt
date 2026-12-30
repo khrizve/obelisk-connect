@@ -2,9 +2,7 @@ package com.sorcerer.obelisk.ui
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
-import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -22,6 +20,7 @@ import com.sorcerer.obelisk.ObeliskState
 import com.sorcerer.obelisk.R
 import com.sorcerer.obelisk.databinding.FragmentLinkBinding
 import com.sorcerer.obelisk.net.ObeliskService
+import com.sorcerer.obelisk.net.TrustedHostStore
 import com.sorcerer.obelisk.qr.QrScanActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -32,7 +31,6 @@ class LinkFragment : Fragment() {
     private var _binding: FragmentLinkBinding? = null
     private val binding get() = _binding!!
 
-    private var pendingConnectPayload: JSONObject? = null
     private var currentStatus: LinkStatus = LinkStatus.DISCONNECTED
     private var connectedSinceMs: Long? = null
 
@@ -43,22 +41,14 @@ class LinkFragment : Fragment() {
             val raw = result.data?.getStringExtra(QrScanActivity.EXTRA_RESULT_JSON)
             val json = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
             if (json != null) {
-                pendingConnectPayload = json
-                requestScreenCapturePermission()
+                val ip = json.optString("ip")
+                val port = json.optInt("port", 53211)
+                val token = json.optString("token")
+                if (ip.isNotBlank() && token.isNotBlank()) {
+                    startLinkService(ip = ip, port = port, token = token, pairKey = null)
+                }
             }
         }
-    }
-
-    private val projectionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val payload = pendingConnectPayload
-        if (result.resultCode == Activity.RESULT_OK && result.data != null && payload != null) {
-            startLinkService(payload, result.resultCode, result.data!!)
-        } else {
-            ObeliskState.setError("Screen sharing permission is required to bind the obelisk.")
-        }
-        pendingConnectPayload = null
     }
 
     override fun onCreateView(
@@ -83,6 +73,16 @@ class LinkFragment : Fragment() {
             qrLauncher.launch(Intent(requireContext(), QrScanActivity::class.java))
         }
 
+        val primaryBindAction = {
+            ObeliskState.setError(null)
+            val trusted = context?.let { TrustedHostStore.get(it) }
+            if (trusted != null) {
+                startLinkService(ip = trusted.ip, port = trusted.port, token = null, pairKey = trusted.pairKey)
+            } else {
+                launchScanner()
+            }
+        }
+
         val severLink = {
             val ctx = requireContext()
             ctx.startService(Intent(ctx, ObeliskService::class.java).apply {
@@ -90,10 +90,16 @@ class LinkFragment : Fragment() {
             })
         }
 
-        binding.scanButton.setOnClickListener { launchScanner() }
-        binding.arcaneSeal.onTapToBind = launchScanner
+        binding.scanButton.setOnClickListener { primaryBindAction() }
+        binding.arcaneSeal.onTapToBind = primaryBindAction
         binding.arcaneSeal.onSeverTriggered = { severLink() }
         binding.cancelButton.setOnClickListener { severLink() }
+        binding.scanNewButton.setOnClickListener { launchScanner() }
+        binding.forgetPcButton.setOnClickListener {
+            context?.let { TrustedHostStore.clear(it) }
+            ObeliskState.setError(null)
+            applyStatusUi(currentStatus)
+        }
 
         binding.arcaneSeal.onSeverProgressChanged = { progress ->
             val b = _binding
@@ -182,6 +188,7 @@ class LinkFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         _binding?.arcaneSeal?.setHostVisible(!isHidden)
+        applyStatusUi(currentStatus)
         refreshRitesBanner()
     }
 
@@ -194,6 +201,7 @@ class LinkFragment : Fragment() {
         super.onHiddenChanged(hidden)
         _binding?.arcaneSeal?.setHostVisible(!hidden)
         if (!hidden && _binding != null) {
+            applyStatusUi(currentStatus)
             refreshRitesBanner()
         }
     }
@@ -206,6 +214,8 @@ class LinkFragment : Fragment() {
 
     private fun applyStatusUi(status: LinkStatus) {
         val b = _binding ?: return
+        val trusted = context?.let { TrustedHostStore.get(it) }
+
         b.arcaneSeal.setStatus(status)
         b.statusText.text = when (status) {
             LinkStatus.DISCONNECTED -> getString(R.string.status_disconnected)
@@ -213,12 +223,30 @@ class LinkFragment : Fragment() {
             LinkStatus.CONNECTED -> getString(R.string.status_connected)
         }
         b.statusSubtext.text = when (status) {
-            LinkStatus.DISCONNECTED -> getString(R.string.status_hint_unbound)
+            LinkStatus.DISCONNECTED -> {
+                if (trusted != null) {
+                    "Tap the seal to rebind \u00B7 ${trusted.ip}"
+                } else {
+                    getString(R.string.status_hint_unbound)
+                }
+            }
             LinkStatus.CONNECTING -> getString(R.string.status_hint_connecting)
             LinkStatus.CONNECTED -> getString(R.string.status_hint_bound)
         }
 
-        b.scanButton.visibility = if (status == LinkStatus.DISCONNECTED) View.VISIBLE else View.GONE
+        val isDisconnected = status == LinkStatus.DISCONNECTED
+        b.scanButton.visibility = if (isDisconnected) View.VISIBLE else View.GONE
+        b.secondaryBindRow.visibility =
+            if (isDisconnected && trusted != null) View.VISIBLE else View.GONE
+
+        if (trusted != null) {
+            b.scanButton.text = "Rebind to ${trusted.name}"
+            b.scanButton.icon = ContextCompat.getDrawable(requireContext(), R.drawable.ic_nav_link)
+        } else {
+            b.scanButton.text = getString(R.string.scan_sigil)
+            b.scanButton.icon = ContextCompat.getDrawable(requireContext(), R.drawable.ic_qr_code)
+        }
+
         b.cancelButton.visibility = if (status == LinkStatus.CONNECTING) View.VISIBLE else View.GONE
         b.severHoldCard.visibility = if (status == LinkStatus.CONNECTED) View.VISIBLE else View.GONE
         b.telemetryRow.visibility = if (status == LinkStatus.CONNECTED) View.VISIBLE else View.GONE
@@ -263,25 +291,14 @@ class LinkFragment : Fragment() {
         }
     }
 
-    private fun requestScreenCapturePermission() {
-        val mgr = requireContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE)
-                as MediaProjectionManager
-        projectionLauncher.launch(mgr.createScreenCaptureIntent())
-    }
-
-    private fun startLinkService(payload: JSONObject, resultCode: Int, data: Intent) {
+    private fun startLinkService(ip: String, port: Int, token: String?, pairKey: String?) {
         val ctx = requireContext()
-        val ip = payload.optString("ip")
-        val port = payload.optInt("port")
-        val token = payload.optString("token")
-        val wsUrl = "ws://$ip:$port/ws"
-
         val intent = Intent(ctx, ObeliskService::class.java).apply {
-            putExtra(ObeliskService.EXTRA_WS_URL, wsUrl)
-            putExtra(ObeliskService.EXTRA_TOKEN, token)
+            putExtra(ObeliskService.EXTRA_IP, ip)
+            putExtra(ObeliskService.EXTRA_PORT, port)
+            if (token != null) putExtra(ObeliskService.EXTRA_TOKEN, token)
+            if (pairKey != null) putExtra(ObeliskService.EXTRA_PAIR_KEY, pairKey)
             putExtra(ObeliskService.EXTRA_DEVICE, Build.MODEL)
-            putExtra(ObeliskService.EXTRA_PROJECTION_RESULT_CODE, resultCode)
-            putExtra(ObeliskService.EXTRA_PROJECTION_DATA, data)
         }
         ContextCompat.startForegroundService(ctx, intent)
     }

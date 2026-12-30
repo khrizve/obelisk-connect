@@ -17,6 +17,8 @@
     <string name="hold_to_sever">Hold to Sever the Link</string>
     <string name="cancel_link">Cancel</string>
     <string name="sigil_accepted">Sigil accepted!</string>
+    <string name="scan_new_sigil">Scan New Sigil</string>
+    <string name="forget_pc">Forget PC</string>
     <string name="nav_link">Link</string>
     <string name="nav_whispers">Whispers</string>
     <string name="nav_rites">Rites</string>

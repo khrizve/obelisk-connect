@@ -7,6 +7,8 @@
 #include <QUuid>
 #include <QDateTime>
 #include <QDebug>
+#include <QSettings>
+#include <QSysInfo>
 
 TowerServer::TowerServer(QObject *parent)
     : QObject(parent)
@@ -14,6 +16,10 @@ TowerServer::TowerServer(QObject *parent)
                                      QWebSocketServer::NonSecureMode, this))
     , m_tokenTimer(new QTimer(this))
 {
+    QSettings settings;
+    m_trustedKey = settings.value(QStringLiteral("trusted/key")).toString();
+    m_trustedDevice = settings.value(QStringLiteral("trusted/device")).toString();
+
     connect(m_server, &QWebSocketServer::newConnection, this, &TowerServer::onNewConnection);
 
     m_tokenTimer->setInterval(kTokenLifetimeMs);
@@ -115,22 +121,45 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
 
     if (type == QLatin1String("auth")) {
         const QString token = json.value("token").toString();
+        const QString pairKey = json.value("pairKey").toString();
         const QString device = json.value("device").toString(QStringLiteral("Unknown device"));
 
-        if (token == m_currentToken && m_activeSocket == nullptr) {
+        const bool qrAuthOk = !token.isEmpty() && token == m_currentToken;
+        const bool pairAuthOk = !pairKey.isEmpty() && !m_trustedKey.isEmpty() && pairKey == m_trustedKey;
+
+        if (m_activeSocket == nullptr && (qrAuthOk || pairAuthOk)) {
             m_activeSocket = socket;
             m_tokenTimer->stop();
 
+            if (qrAuthOk && m_trustedKey.isEmpty()) {
+                m_trustedKey = QUuid::createUuid().toString(QUuid::Id128)
+                               + QUuid::createUuid().toString(QUuid::Id128);
+            }
+            if (m_trustedDevice != device || qrAuthOk) {
+                m_trustedDevice = device;
+                QSettings settings;
+                settings.setValue(QStringLiteral("trusted/key"), m_trustedKey);
+                settings.setValue(QStringLiteral("trusted/device"), m_trustedDevice);
+                emit trustedDeviceChanged();
+            }
+
             socket->sendTextMessage(QString::fromUtf8(
-                QJsonDocument(QJsonObject{{"type", "auth_ok"}}).toJson(QJsonDocument::Compact)));
+                QJsonDocument(QJsonObject{
+                    {"type", "auth_ok"},
+                    {"pairKey", m_trustedKey},
+                    {"hostName", QSysInfo::machineHostName()},
+                }).toJson(QJsonDocument::Compact)));
 
             setStatus(Connected);
             m_deviceName = device;
             emit deviceNameChanged();
         } else {
+            const QString reason = !pairKey.isEmpty()
+                ? QStringLiteral("This vessel is no longer trusted. Scan a new sigil to bind.")
+                : QStringLiteral("The sigil has faded. Reopen the obelisk to conjure a new one.");
             socket->sendTextMessage(QString::fromUtf8(QJsonDocument(QJsonObject{
                 {"type", "auth_fail"},
-                {"reason", "The sigil has faded. Reopen the obelisk to conjure a new one."},
+                {"reason", reason},
             }).toJson(QJsonDocument::Compact)));
         }
         return;
@@ -139,7 +168,9 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
     if (socket != m_activeSocket)
         return; // ignore unauthenticated traffic, same as the Dart guard
 
-    if (type == QLatin1String("frame")) {
+    if (type == QLatin1String("screen_pending")) {
+        emit screenApprovalPending();
+    } else if (type == QLatin1String("frame")) {
         const QByteArray bytes = QByteArray::fromBase64(json.value("data").toString().toUtf8());
         emit frameReceived(bytes, json.value("w").toInt(0), json.value("h").toInt(0));
     } else if (type == QLatin1String("call")) {
@@ -248,6 +279,19 @@ void TowerServer::sever()
     }
     setStatus(Disconnected);
     startTokenRotation();
+}
+
+void TowerServer::forgetTrustedDevice()
+{
+    m_trustedKey.clear();
+    m_trustedDevice.clear();
+    QSettings settings;
+    settings.remove(QStringLiteral("trusted/key"));
+    settings.remove(QStringLiteral("trusted/device"));
+    emit trustedDeviceChanged();
+    if (m_activeSocket) {
+        sever();
+    }
 }
 
 void TowerServer::setStatus(Status status)

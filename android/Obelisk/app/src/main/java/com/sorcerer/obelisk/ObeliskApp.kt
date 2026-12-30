@@ -27,6 +27,8 @@ object ObeliskState {
     private val _connectedSinceMs = MutableStateFlow<Long?>(null)
     val connectedSinceMs: StateFlow<Long?> = _connectedSinceMs
 
+    @Volatile var isAppInForeground: Boolean = false
+
     fun setStatus(s: LinkStatus) {
         _status.value = s
     }
@@ -48,24 +50,33 @@ class ObeliskApp : Application() {
 
     companion object {
         const val CHANNEL_ID = "obelisk_service"
+        const val SCREEN_PROMPT_CHANNEL_ID = "obelisk_screen_prompt"
     }
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        createNotificationChannels()
     }
 
-    private fun createNotificationChannel() {
+    private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val manager = getSystemService(NotificationManager::class.java)
+            val serviceChannel = NotificationChannel(
                 CHANNEL_ID,
                 "Obelisk Bridge",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Keeps the link to your PC alive."
             }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
+            val promptChannel = NotificationChannel(
+                SCREEN_PROMPT_CHANNEL_ID,
+                "Screen Mirror Requests",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Prompts when your PC requests screen mirroring."
+            }
+            manager.createNotificationChannel(serviceChannel)
+            manager.createNotificationChannel(promptChannel)
         }
     }
 }

@@ -40,6 +40,7 @@ object Protocol {
 
     const val START_SCREEN = "start_screen"
     const val STOP_SCREEN = "stop_screen"
+    const val SCREEN_PENDING = "screen_pending"
     const val FRAME = "frame"
 
     const val CALL = "call"
@@ -61,8 +62,14 @@ object Protocol {
 
     fun type(json: String): String? = runCatching { JSONObject(json).getString("type") }.getOrNull()
 
-    fun auth(token: String, device: String): String =
-        JSONObject().put("type", AUTH).put("token", token).put("device", device).toString()
+    fun auth(token: String?, pairKey: String?, device: String): String {
+        val obj = JSONObject().put("type", AUTH).put("device", device)
+        if (!token.isNullOrBlank()) obj.put("token", token)
+        if (!pairKey.isNullOrBlank()) obj.put("pairKey", pairKey)
+        return obj.toString()
+    }
+
+    fun screenPending(): String = JSONObject().put("type", SCREEN_PENDING).toString()
 
     fun error(message: String): String =
         JSONObject().put("type", ERROR).put("message", message).toString()

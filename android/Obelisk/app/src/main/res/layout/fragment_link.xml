@@ -232,6 +232,52 @@
 
         </FrameLayout>
 
+        <LinearLayout
+            android:id="@+id/secondaryBindRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/scanNewButton"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/scan_new_sigil"
+                android:textAllCaps="false"
+                android:textColor="@color/rune_gold_bright"
+                android:textSize="13sp"
+                app:cornerRadius="12dp"
+                app:rippleColor="#267B5CFA"
+                app:strokeColor="@color/rune_panel_border"
+                app:strokeWidth="1dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/forgetPcButton"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/forget_pc"
+                android:textAllCaps="false"
+                android:textColor="@color/rune_text_muted"
+                android:textSize="13sp"
+                app:cornerRadius="12dp"
+                app:rippleColor="#26B2273A"
+                app:strokeColor="@color/rune_panel_border"
+                app:strokeWidth="1dp" />
+
+        </LinearLayout>
+
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/ritesBannerCard"
             android:layout_width="match_parent"

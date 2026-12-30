@@ -1,19 +1,23 @@
 package com.sorcerer.obelisk.net
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
-import com.sorcerer.obelisk.R
+import androidx.core.app.ServiceCompat
+import com.sorcerer.obelisk.LinkStatus
 import com.sorcerer.obelisk.ObeliskApp
 import com.sorcerer.obelisk.ObeliskState
-import com.sorcerer.obelisk.LinkStatus
+import com.sorcerer.obelisk.R
 import com.sorcerer.obelisk.capture.ScreenCaptureManager
+import com.sorcerer.obelisk.capture.ScreenConsentActivity
 import com.sorcerer.obelisk.files.FileManagerHandler
 import com.sorcerer.obelisk.ui.MainActivity
 import org.json.JSONObject
@@ -21,19 +25,27 @@ import org.json.JSONObject
 class ObeliskService : Service(), ObeliskSocket.Listener {
 
     companion object {
-        const val EXTRA_WS_URL = "ws_url"
+        const val EXTRA_IP = "ip"
+        const val EXTRA_PORT = "port"
         const val EXTRA_TOKEN = "token"
+        const val EXTRA_PAIR_KEY = "pair_key"
         const val EXTRA_DEVICE = "device"
         const val EXTRA_PROJECTION_RESULT_CODE = "proj_result"
         const val EXTRA_PROJECTION_DATA = "proj_data"
         const val NOTIF_ID = 42
+        const val NOTIF_SCREEN_PROMPT_ID = 43
 
         const val ACTION_STOP = "com.sorcerer.obelisk.action.STOP"
+        const val ACTION_GRANT_PROJECTION = "com.sorcerer.obelisk.action.GRANT_PROJECTION"
+        const val ACTION_DENY_PROJECTION = "com.sorcerer.obelisk.action.DENY_PROJECTION"
     }
 
     private lateinit var screenCapture: ScreenCaptureManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stopped = false
+    private var currentIp: String? = null
+    private var currentPort: Int = 53211
+    private var usedPairKey: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -42,57 +54,80 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopEverything()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopEverything()
+                return START_NOT_STICKY
+            }
+            ACTION_GRANT_PROJECTION -> {
+                cancelScreenPrompt()
+                if (stopped) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Int.MIN_VALUE)
+                val projData: Intent? = intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+                if (resultCode != Int.MIN_VALUE && projData != null) {
+                    // Android 14+ requires starting/promoting the foreground service with
+                    // FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION BEFORE calling getMediaProjection().
+                    startForegroundTyped(
+                        buildNotification("Bound to the Obelisk"),
+                        withMediaProjection = true
+                    )
+                    try {
+                        screenCapture.initProjection(resultCode, projData)
+                        screenCapture.start()
+                    } catch (e: Exception) {
+                        android.util.Log.e("ObeliskService", "initProjection crashed: ${e.message}")
+                        ObeliskSocket.send(Protocol.error("Screen capture setup failed: ${e.message}"))
+                    }
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_DENY_PROJECTION -> {
+                cancelScreenPrompt()
+                ObeliskSocket.send(Protocol.error("Screen sharing was declined on the phone."))
+                return START_NOT_STICKY
+            }
         }
 
         stopped = false
         ObeliskSocket.setListener(this)
 
-        val notification = buildNotification("Weaving the link…")
+        // Start as dataSync only — no status-bar cast icon until mirroring is requested.
+        startForegroundTyped(buildNotification("Weaving the link…"), withMediaProjection = false)
+
+        val ip = intent?.getStringExtra(EXTRA_IP)
+        val port = intent?.getIntExtra(EXTRA_PORT, 53211) ?: 53211
+        val token = intent?.getStringExtra(EXTRA_TOKEN)
+        val pairKey = intent?.getStringExtra(EXTRA_PAIR_KEY)
+        val device = intent?.getStringExtra(EXTRA_DEVICE) ?: Build.MODEL
+
+        if (!ip.isNullOrBlank() && (!token.isNullOrBlank() || !pairKey.isNullOrBlank())) {
+            currentIp = ip
+            currentPort = port
+            usedPairKey = !pairKey.isNullOrBlank()
+            val wsUrl = "ws://$ip:$port/ws"
+            ObeliskState.setHost("$ip:$port")
+            ObeliskState.setStatus(LinkStatus.CONNECTING)
+            ObeliskSocket.connect(wsUrl, token, pairKey, device)
+        }
+
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundTyped(notification: Notification, withMediaProjection: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            androidx.core.app.ServiceCompat.startForeground(
-                this, NOTIF_ID, notification,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+            val type = if (withMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, type)
         } else {
             startForeground(NOTIF_ID, notification)
         }
-
-        val wsUrl = intent?.getStringExtra(EXTRA_WS_URL)
-        val token = intent?.getStringExtra(EXTRA_TOKEN)
-        val device = intent?.getStringExtra(EXTRA_DEVICE) ?: Build.MODEL
-        // NOTE: -1 is Activity.RESULT_OK — the normal *success* value — so it
-        // can't double as a "this extra was missing" sentinel. That collision
-        // meant a successful screen-capture grant was silently skipped here.
-        val resultCode = intent?.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Int.MIN_VALUE) ?: Int.MIN_VALUE
-        val projData: Intent? = intent?.getParcelableExtra(EXTRA_PROJECTION_DATA)
-
-        if (resultCode != Int.MIN_VALUE && projData != null) {
-            try {
-                screenCapture.initProjection(resultCode, projData)
-            } catch (e: Exception) {
-                android.util.Log.e("ObeliskService", "initProjection crashed: ${e.message}")
-                ObeliskSocket.send(Protocol.error("Screen capture setup failed: ${e.message}"))
-            }
-        } else {
-            android.util.Log.w("ObeliskService", "No projection data in intent (resultCode=$resultCode, data=${projData != null})")
-        }
-
-        if (wsUrl != null && token != null) {
-            val host = wsUrl.removePrefix("ws://").removeSuffix("/ws")
-            ObeliskState.setHost(host.ifBlank { null })
-            ObeliskState.setStatus(LinkStatus.CONNECTING)
-            ObeliskSocket.connect(wsUrl, token, device)
-        }
-
-        // Deliberately NOT START_REDELIVER_INTENT: a MediaProjection consent
-        // Intent is single-use on Android 14+. If the system kills and
-        // restarts this service, redelivering that stale intent and calling
-        // getMediaProjection() again would throw a SecurityException.
-        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -110,6 +145,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         if (stopped) return
         stopped = true
 
+        cancelScreenPrompt()
         ObeliskSocket.setListener(null)
         screenCapture.release()
         ObeliskSocket.disconnect()
@@ -122,12 +158,21 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
 
     // ---- ObeliskSocket.Listener ----
 
-    override fun onAuthOk() {
+    override fun onAuthOk(pairKey: String?, hostName: String?) {
+        val ip = currentIp
+        if (!pairKey.isNullOrBlank() && !ip.isNullOrBlank()) {
+            TrustedHostStore.save(
+                this,
+                TrustedHost(
+                    ip = ip,
+                    port = currentPort,
+                    name = hostName ?: "Obelisk PC",
+                    pairKey = pairKey
+                )
+            )
+        }
         ObeliskState.setConnectedSince(System.currentTimeMillis())
         ObeliskState.setStatus(LinkStatus.CONNECTED)
-        // A previous attempt's failure message (e.g. an earlier scan whose
-        // token happened to rotate out right as it arrived) must not keep
-        // showing once a later attempt actually succeeds.
         ObeliskState.setError(null)
         mainHandler.post {
             if (!stopped) {
@@ -137,14 +182,38 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     }
 
     override fun onAuthFail(reason: String?) {
+        if (usedPairKey) {
+            TrustedHostStore.clear(this)
+        }
         ObeliskState.setError(reason ?: "The sigil was rejected by the obelisk.")
+        stopEverything()
+    }
+
+    override fun onFailure(reason: String) {
+        if (ObeliskState.status.value == LinkStatus.CONNECTING) {
+            val message = if (usedPairKey) {
+                "Could not reach your PC (${currentIp ?: "unknown"}). Open Obelisk on your PC or scan a new sigil."
+            } else {
+                "Could not connect to the obelisk: $reason"
+            }
+            ObeliskState.setError(message)
+        }
         stopEverything()
     }
 
     override fun onCommand(type: String, json: JSONObject) {
         when (type) {
-            Protocol.START_SCREEN -> screenCapture.start()
-            Protocol.STOP_SCREEN -> screenCapture.stop()
+            Protocol.START_SCREEN -> {
+                if (screenCapture.hasProjection()) {
+                    screenCapture.start()
+                } else {
+                    requestOnDemandScreenConsent()
+                }
+            }
+            Protocol.STOP_SCREEN -> {
+                cancelScreenPrompt()
+                screenCapture.stop()
+            }
             Protocol.LIST_DIR -> {
                 val path = json.optString("path", "").ifBlank { FileManagerHandler.defaultRoot() }
                 FileManagerHandler.listDir(path)
@@ -164,6 +233,44 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         stopEverything()
     }
 
+    private fun requestOnDemandScreenConsent() {
+        ObeliskSocket.send(Protocol.screenPending())
+        mainHandler.post {
+            if (stopped) return@post
+            val consentIntent = Intent(this, ScreenConsentActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (ObeliskState.isAppInForeground) {
+                startActivity(consentIntent)
+            } else {
+                showScreenPromptNotification(consentIntent)
+            }
+        }
+    }
+
+    private fun showScreenPromptNotification(consentIntent: Intent) {
+        val pendingIntent = PendingIntent.getActivity(
+            this, 1, consentIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = NotificationCompat.Builder(this, ObeliskApp.SCREEN_PROMPT_CHANNEL_ID)
+            .setContentTitle("Allow Screen Mirroring")
+            .setContentText("Your PC wants to view your screen. Tap to approve.")
+            .setSmallIcon(R.drawable.ic_rune_notif)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIF_SCREEN_PROMPT_ID, notif)
+    }
+
+    private fun cancelScreenPrompt() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(NOTIF_SCREEN_PROMPT_ID)
+    }
+
     // ---- Notification ----
 
     private fun buildNotification(text: String): Notification {
@@ -181,7 +288,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     }
 
     private fun updateNotification(text: String) {
-        val manager = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIF_ID, buildNotification(text))
     }
 }

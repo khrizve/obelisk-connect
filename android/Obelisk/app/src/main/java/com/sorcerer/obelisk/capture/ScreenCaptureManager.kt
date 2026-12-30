@@ -45,6 +45,8 @@ class ScreenCaptureManager(private val context: Context) {
     private val maxPendingSocketBytes = 100 * 1024L
     private val jpegStream = ByteArrayOutputStream(128 * 1024)
 
+    fun hasProjection(): Boolean = mediaProjection != null
+
     fun initProjection(resultCode: Int, data: Intent) {
         if (mediaProjection != null) {
             Log.i("ScreenCapture", "initProjection: already have a projection, ignoring re-init")
