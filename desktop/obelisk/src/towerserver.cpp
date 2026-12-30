@@ -208,6 +208,11 @@ void TowerServer::onSocketDisconnected()
 
     if (socket == m_activeSocket) {
         m_activeSocket = nullptr;
+        m_transfers.clear();
+        if (!m_deviceName.isEmpty()) {
+            m_deviceName.clear();
+            emit deviceNameChanged();
+        }
         setStatus(Disconnected);
         startTokenRotation();
     }
@@ -235,6 +240,11 @@ void TowerServer::sever()
     if (m_activeSocket) {
         m_activeSocket->close();
         m_activeSocket = nullptr;
+    }
+    m_transfers.clear();
+    if (!m_deviceName.isEmpty()) {
+        m_deviceName.clear();
+        emit deviceNameChanged();
     }
     setStatus(Disconnected);
     startTokenRotation();

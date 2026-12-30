@@ -5,7 +5,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.sorcerer.obelisk.R
 import com.sorcerer.obelisk.ObeliskApp
@@ -30,6 +32,8 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     }
 
     private lateinit var screenCapture: ScreenCaptureManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var stopped = false
 
     override fun onCreate() {
         super.onCreate()
@@ -42,6 +46,9 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             stopEverything()
             return START_NOT_STICKY
         }
+
+        stopped = false
+        ObeliskSocket.setListener(this)
 
         val notification = buildNotification("Weaving the link…")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -96,6 +103,14 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     }
 
     private fun stopEverything() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopEverything() }
+            return
+        }
+        if (stopped) return
+        stopped = true
+
+        ObeliskSocket.setListener(null)
         screenCapture.release()
         ObeliskSocket.disconnect()
         ObeliskState.setConnectedSince(null)
@@ -114,11 +129,14 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         // token happened to rotate out right as it arrived) must not keep
         // showing once a later attempt actually succeeds.
         ObeliskState.setError(null)
-        updateNotification("Bound to the Obelisk")
+        mainHandler.post {
+            if (!stopped) {
+                updateNotification("Bound to the Obelisk")
+            }
+        }
     }
 
     override fun onAuthFail(reason: String?) {
-        ObeliskState.setStatus(LinkStatus.DISCONNECTED)
         ObeliskState.setError(reason ?: "The sigil was rejected by the obelisk.")
         stopEverything()
     }
@@ -143,10 +161,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     }
 
     override fun onClosed() {
-        ObeliskState.setConnectedSince(null)
-        ObeliskState.setHost(null)
-        ObeliskState.setStatus(LinkStatus.DISCONNECTED)
-        screenCapture.stop()
+        stopEverything()
     }
 
     // ---- Notification ----

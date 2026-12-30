@@ -56,25 +56,35 @@ object ObeliskSocket {
         val request = Request.Builder().url(url).build()
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== this@ObeliskSocket.webSocket) return
                 Log.i(TAG, "Socket opened, sending auth")
                 webSocket.send(Protocol.auth(pendingToken ?: "", pendingDevice ?: "unknown"))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== this@ObeliskSocket.webSocket) return
                 handleIncoming(text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== this@ObeliskSocket.webSocket) return
+                this@ObeliskSocket.webSocket = null
+                isConnected = false
                 webSocket.close(1000, null)
+                listener?.onClosed()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== this@ObeliskSocket.webSocket) return
+                this@ObeliskSocket.webSocket = null
                 isConnected = false
                 listener?.onClosed()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== this@ObeliskSocket.webSocket) return
                 Log.e(TAG, "Socket failure: ${t.message}")
+                this@ObeliskSocket.webSocket = null
                 isConnected = false
                 listener?.onClosed()
             }
@@ -135,8 +145,9 @@ object ObeliskSocket {
     fun pendingBytes(): Long = webSocket?.queueSize() ?: 0L
 
     fun disconnect() {
-        webSocket?.close(1000, "bye")
+        val ws = webSocket
         webSocket = null
+        ws?.close(1000, "bye")
         client?.dispatcher?.executorService?.shutdown()
         client = null
         isConnected = false

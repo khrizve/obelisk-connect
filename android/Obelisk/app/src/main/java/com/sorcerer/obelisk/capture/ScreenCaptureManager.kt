@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream
 class ScreenCaptureManager(private val context: Context) {
 
     private var mediaProjection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var handlerThread: HandlerThread? = null
@@ -52,16 +53,19 @@ class ScreenCaptureManager(private val context: Context) {
         try {
             val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = mgr.getMediaProjection(resultCode, data)
-            projection.registerCallback(object : MediaProjection.Callback() {
+            val callback = object : MediaProjection.Callback() {
                 override fun onStop() {
                     Log.i("ScreenCapture", "MediaProjection stopped by the system")
                     stop()
                     mediaProjection = null
+                    projectionCallback = null
                     ObeliskSocket.send(Protocol.error(
                         "Screen sharing permission was revoked on the phone. Disconnect and reconnect to grant it again."
                     ))
                 }
-            }, handlerForCallbacks())
+            }
+            projection.registerCallback(callback, handlerForCallbacks())
+            projectionCallback = callback
             mediaProjection = projection
         } catch (e: Exception) {
             Log.e("ScreenCapture", "initProjection failed: ${e.message}")
@@ -279,8 +283,14 @@ class ScreenCaptureManager(private val context: Context) {
         handlerThread?.quitSafely()
         handlerThread = null
         handler = null
-        mediaProjection?.stop()
+        val cb = projectionCallback
+        projectionCallback = null
+        val projection = mediaProjection
         mediaProjection = null
+        if (cb != null) {
+            projection?.unregisterCallback(cb)
+        }
+        projection?.stop()
     }
 
     private fun imageToBitmap(image: android.media.Image): Bitmap {
