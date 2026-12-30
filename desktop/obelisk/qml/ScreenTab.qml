@@ -165,6 +165,65 @@ Column {
             anchors.rightMargin: 16
             spacing: 10
 
+            Rectangle {
+                id: qualitySelector
+                anchors.verticalCenter: parent.verticalCenter
+                height: 32
+                width: qualityRow.implicitWidth + 6
+                radius: 10
+                color: Theme.panel
+                border.width: 1
+                border.color: Theme.panelBorder
+
+                Row {
+                    id: qualityRow
+                    anchors.centerIn: parent
+                    spacing: 2
+
+                    Repeater {
+                        model: [
+                            { id: "auto", label: "Auto" },
+                            { id: "hd", label: "HD" },
+                            { id: "low", label: "Low" }
+                        ]
+
+                        delegate: Rectangle {
+                            id: segPill
+                            required property var modelData
+                            readonly property bool selected: towerServer.screenQuality === modelData.id
+
+                            height: 26
+                            width: segText.implicitWidth + 16
+                            radius: 8
+                            color: selected ? Theme.arcane : (segMouse.containsMouse ? Theme.panelAlt : "transparent")
+
+                            Text {
+                                id: segText
+                                anchors.centerIn: parent
+                                text: segPill.modelData.label
+                                color: segPill.selected ? "white" : Theme.textMuted
+                                font.family: Theme.bodyFont
+                                font.pixelSize: 12
+                                font.weight: segPill.selected ? Font.DemiBold : Font.Normal
+                            }
+
+                            MouseArea {
+                                id: segMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: towerServer.setScreenQuality(segPill.modelData.id)
+                            }
+                        }
+                    }
+                }
+
+                HoverHandler { id: qualityHover }
+                ToolTip.visible: qualityHover.hovered
+                ToolTip.delay: 400
+                ToolTip.text: "Auto adapts to Wi-Fi speed \u00B7 HD = 1600p/30fps \u00B7 Low = 2.4 GHz friendly"
+            }
+
             Button {
                 visible: root.mirroring
                 text: "\u26F6 Fullscreen"

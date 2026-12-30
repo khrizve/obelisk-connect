@@ -13,6 +13,7 @@ import android.os.HandlerThread
 import android.util.DisplayMetrics
 import android.util.Log
 import androidx.core.graphics.createBitmap
+import com.sorcerer.obelisk.ObeliskState
 import com.sorcerer.obelisk.net.Protocol
 import com.sorcerer.obelisk.net.ObeliskSocket
 import java.io.ByteArrayOutputStream
@@ -35,17 +36,64 @@ class ScreenCaptureManager(private val context: Context) {
     private var displayManager: DisplayManager? = null
     private var displayListener: DisplayManager.DisplayListener? = null
 
+    enum class QualityMode { AUTO, HD, LOW }
+
+    private data class CaptureProfile(
+        val longEdge: Int,
+        val jpegQuality: Int,
+        val minFrameIntervalMs: Long,
+        val maxPendingBytes: Long
+    )
+
+    companion object {
+        private val PROFILE_HD = CaptureProfile(1600, 80, 33L, 120 * 1024L)
+        private val PROFILE_MID = CaptureProfile(1152, 65, 50L, 64 * 1024L)
+        private val PROFILE_LOW = CaptureProfile(854, 52, 66L, 40 * 1024L)
+        private val AUTO_TIERS = arrayOf(PROFILE_HD, PROFILE_MID, PROFILE_LOW)
+        private const val TRANSFER_THROTTLE_INTERVAL_MS = 1000L
+        private const val TRANSFER_MAX_PENDING_BYTES = 32 * 1024L
+        private const val TRANSFER_JPEG_QUALITY = 50
+    }
+
     private var frameWidth = 0
     private var frameHeight = 0
     private var lastSentAt = 0L
     private var paused = true
     private var drainScheduled = false
     private var reusableBitmap: Bitmap? = null
-    private val minFrameIntervalMs = 33L // ~30 fps cap
-    private val maxPendingSocketBytes = 100 * 1024L
     private val jpegStream = ByteArrayOutputStream(128 * 1024)
 
+    @Volatile var qualityMode: QualityMode = QualityMode.AUTO
+        private set
+    @Volatile private var autoTier: Int = 0
+    private var backpressureStreak: Int = 0
+    private var cleanFrameStreak: Int = 0
+    private var lastTierChangeAt: Long = 0L
+
     var onProjectionStopped: (() -> Unit)? = null
+
+    private fun activeProfile(): CaptureProfile = when (qualityMode) {
+        QualityMode.HD -> PROFILE_HD
+        QualityMode.LOW -> PROFILE_LOW
+        QualityMode.AUTO -> AUTO_TIERS[autoTier.coerceIn(0, AUTO_TIERS.lastIndex)]
+    }
+
+    fun setQualityMode(mode: String) {
+        val nextMode = when (mode.lowercase()) {
+            "hd" -> QualityMode.HD
+            "low" -> QualityMode.LOW
+            else -> QualityMode.AUTO
+        }
+        qualityMode = nextMode
+        backpressureStreak = 0
+        cleanFrameStreak = 0
+        lastTierChangeAt = 0L
+        if (nextMode == QualityMode.AUTO) {
+            autoTier = 0
+        }
+        Log.i("ScreenCapture", "Quality mode set to $nextMode (tier=$autoTier)")
+        handler?.post { resizeCaptureIfNeeded() }
+    }
 
     fun hasProjection(): Boolean = mediaProjection != null
 
@@ -100,7 +148,7 @@ class ScreenCaptureManager(private val context: Context) {
 
         val metrics = currentDisplayMetrics() ?: return
 
-        val (w, h) = downscaledDimensions(metrics)
+        val (w, h) = downscaledDimensions(metrics, activeProfile().longEdge)
         frameWidth = w
         frameHeight = h
 
@@ -158,9 +206,14 @@ class ScreenCaptureManager(private val context: Context) {
     }
 
     private fun handleOrientationChange() {
+        resizeCaptureIfNeeded()
+    }
+
+    private fun resizeCaptureIfNeeded() {
         if (virtualDisplay == null) return // not currently capturing
         val metrics = currentDisplayMetrics() ?: return
-        val (newWidth, newHeight) = downscaledDimensions(metrics)
+        val targetLongEdge = activeProfile().longEdge
+        val (newWidth, newHeight) = downscaledDimensions(metrics, targetLongEdge)
 
         if (newWidth == frameWidth && newHeight == frameHeight) return // no real change
 
@@ -178,9 +231,9 @@ class ScreenCaptureManager(private val context: Context) {
             imageReader = newReader
             oldReader?.close()
 
-            Log.i("ScreenCapture", "Resized capture to ${newWidth}x$newHeight after rotation")
+            Log.i("ScreenCapture", "Resized capture to ${newWidth}x$newHeight (mode=$qualityMode, tier=$autoTier)")
         } catch (e: Exception) {
-            Log.e("ScreenCapture", "Failed to resize after rotation: ${e.message}")
+            Log.e("ScreenCapture", "Failed to resize capture: ${e.message}")
         }
     }
 
@@ -203,13 +256,11 @@ class ScreenCaptureManager(private val context: Context) {
         }
     }
 
-    private fun downscaledDimensions(metrics: DisplayMetrics): Pair<Int, Int> {
-        // 1600px on the long edge (~720x1600 on 20:9 phones) exceeds the
-        // vertical pixel height of a 1080p desktop window while cutting
-        // per-frame pixel count by >55% compared to raw 1080x2400+.
-        val scale = (1600f / maxOf(metrics.widthPixels, metrics.heightPixels)).coerceAtMost(1f)
-        val w = (metrics.widthPixels * scale).toInt().coerceAtLeast(2)
-        val h = (metrics.heightPixels * scale).toInt().coerceAtLeast(2)
+    private fun downscaledDimensions(metrics: DisplayMetrics, targetLongEdge: Int): Pair<Int, Int> {
+        val longEdge = maxOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
+        val scale = (targetLongEdge.toFloat() / longEdge.toFloat()).coerceAtMost(1f)
+        val w = ((metrics.widthPixels * scale).toInt() and 1.inv()).coerceAtLeast(2)
+        val h = ((metrics.heightPixels * scale).toInt() and 1.inv()).coerceAtLeast(2)
         return w to h
     }
 
@@ -224,27 +275,71 @@ class ScreenCaptureManager(private val context: Context) {
             reader.acquireLatestImage()?.close()
             return
         }
-        if (ObeliskSocket.pendingBytes() > maxPendingSocketBytes) {
+        val now = System.currentTimeMillis()
+        val transferActive = ObeliskState.transferProgress.value != null
+        val profile = activeProfile()
+        val effectiveIntervalMs = if (transferActive) TRANSFER_THROTTLE_INTERVAL_MS else profile.minFrameIntervalMs
+        val effectiveMaxPending = if (transferActive) TRANSFER_MAX_PENDING_BYTES else profile.maxPendingBytes
+        val pending = ObeliskSocket.pendingBytes()
+
+        if (pending > effectiveMaxPending) {
             // Socket write queue is backed up; drop this frame instead of
             // building up latency in the WebSocket send buffer, and re-check
             // shortly in case this was the final frame on screen.
             reader.acquireLatestImage()?.close()
-            scheduleDrain(reader, minFrameIntervalMs)
+            if (!transferActive && qualityMode == QualityMode.AUTO) {
+                backpressureStreak++
+                cleanFrameStreak = 0
+                if (backpressureStreak >= 3 &&
+                    now - lastTierChangeAt >= 800L &&
+                    autoTier < AUTO_TIERS.lastIndex
+                ) {
+                    autoTier++
+                    backpressureStreak = 0
+                    cleanFrameStreak = 0
+                    lastTierChangeAt = now
+                    Log.i("ScreenCapture", "Auto-downgraded mirroring tier -> $autoTier (${activeProfile().longEdge}px)")
+                    resizeCaptureIfNeeded()
+                }
+            }
+            scheduleDrain(reader, effectiveIntervalMs)
             return
         }
-        val now = System.currentTimeMillis()
         val elapsed = now - lastSentAt
-        if (elapsed < minFrameIntervalMs) {
-            scheduleDrain(reader, minFrameIntervalMs - elapsed)
+        if (elapsed < effectiveIntervalMs) {
+            scheduleDrain(reader, effectiveIntervalMs - elapsed)
             return
         }
         val image = reader.acquireLatestImage() ?: return
         try {
             lastSentAt = now
             val bitmap = imageToBitmap(image)
-            sendFrame(bitmap)
+            val jpegQuality = if (transferActive) TRANSFER_JPEG_QUALITY else profile.jpegQuality
+            sendFrame(bitmap, jpegQuality)
             if (bitmap !== reusableBitmap) {
                 bitmap.recycle()
+            }
+
+            if (!transferActive && qualityMode == QualityMode.AUTO) {
+                val postPending = ObeliskSocket.pendingBytes()
+                if (postPending < 24 * 1024L) {
+                    cleanFrameStreak++
+                    backpressureStreak = 0
+                    if (cleanFrameStreak >= 45 &&
+                        now - lastTierChangeAt >= 4000L &&
+                        autoTier > 0
+                    ) {
+                        autoTier--
+                        backpressureStreak = 0
+                        cleanFrameStreak = 0
+                        lastTierChangeAt = now
+                        Log.i("ScreenCapture", "Auto-upgraded mirroring tier -> $autoTier (${activeProfile().longEdge}px)")
+                        resizeCaptureIfNeeded()
+                    }
+                } else if (postPending > profile.maxPendingBytes) {
+                    backpressureStreak++
+                    cleanFrameStreak = 0
+                }
             }
         } catch (e: Exception) {
             Log.e("ScreenCapture", "frame error: ${e.message}")
@@ -279,6 +374,10 @@ class ScreenCaptureManager(private val context: Context) {
 
     private fun releaseInternal(stopProjection: Boolean) {
         paused = true
+        autoTier = 0
+        backpressureStreak = 0
+        cleanFrameStreak = 0
+        lastTierChangeAt = 0L
         displayListener?.let { displayManager?.unregisterDisplayListener(it) }
         displayListener = null
         virtualDisplay?.release()
@@ -323,9 +422,9 @@ class ScreenCaptureManager(private val context: Context) {
         } else bitmap
     }
 
-    private fun sendFrame(bitmap: Bitmap) {
+    private fun sendFrame(bitmap: Bitmap, jpegQuality: Int) {
         jpegStream.reset()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 80, jpegStream)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, jpegStream)
         ObeliskSocket.sendBinary(jpegStream.toByteArray())
     }
 }

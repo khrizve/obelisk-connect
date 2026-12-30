@@ -252,6 +252,8 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
     override fun onCommand(type: String, json: JSONObject) {
         when (type) {
             Protocol.START_SCREEN -> {
+                val mode = json.optString("mode")
+                if (mode.isNotBlank()) screenCapture.setQualityMode(mode)
                 if (screenCapture.hasProjection()) {
                     screenCapture.start()
                 } else {
@@ -263,8 +265,14 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
                 screenCapture.stop()
             }
             Protocol.CHANGE_SCREEN -> {
+                val mode = json.optString("mode")
+                if (mode.isNotBlank()) screenCapture.setQualityMode(mode)
                 screenCapture.release()
                 requestOnDemandScreenConsent()
+            }
+            Protocol.SCREEN_QUALITY -> {
+                val mode = json.optString("mode")
+                if (mode.isNotBlank()) screenCapture.setQualityMode(mode)
             }
             Protocol.LIST_DIR -> {
                 val path = json.optString("path", "").ifBlank { FileManagerHandler.defaultRoot() }

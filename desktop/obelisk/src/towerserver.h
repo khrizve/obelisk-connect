@@ -45,6 +45,7 @@ class TowerServer : public QObject
     Q_PROPERTY(bool isBound READ isBound NOTIFY statusChanged)
     Q_PROPERTY(QString trustedDevice READ trustedDevice NOTIFY trustedDeviceChanged)
     Q_PROPERTY(bool hasTrustedDevice READ hasTrustedDevice NOTIFY trustedDeviceChanged)
+    Q_PROPERTY(QString screenQuality READ screenQuality WRITE setScreenQuality NOTIFY screenQualityChanged)
 
 public:
     enum Status { Waiting, Connected, Disconnected };
@@ -60,6 +61,7 @@ public:
     bool isBound() const { return m_activeSocket != nullptr; }
     QString trustedDevice() const { return m_trustedDevice; }
     bool hasTrustedDevice() const { return !m_trustedKey.isEmpty(); }
+    QString screenQuality() const { return m_screenQuality; }
 
     static constexpr quint16 kPort = 53211;
     static constexpr quint16 kTcpPort = 53212;
@@ -77,6 +79,7 @@ public slots:
     void startScreen();
     void stopScreen();
     void changeScreen();
+    void setScreenQuality(const QString &mode);
 
     /// File Manager chamber controls — see tower_server.dart's listDir/
     /// getFile/getThumbnail. Responses come back asynchronously via the
@@ -102,6 +105,7 @@ signals:
     void statusChanged();
     void deviceNameChanged();
     void trustedDeviceChanged();
+    void screenQualityChanged();
     void screenApprovalPending();
     void clipboardReceived(const QString &text);
     void incomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal, double bytesPerSec);
@@ -199,6 +203,7 @@ private:
     QString m_deviceName;
     QString m_trustedKey;
     QString m_trustedDevice;
+    QString m_screenQuality = QStringLiteral("auto");
     Status m_status = Waiting;
 
     /// Legacy WS chunked file transfer fallback, keyed by remote path.

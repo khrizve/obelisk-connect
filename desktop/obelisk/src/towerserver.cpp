@@ -58,6 +58,10 @@ TowerServer::TowerServer(QObject *parent)
     QSettings settings;
     m_trustedKey = settings.value(QStringLiteral("trusted/key")).toString();
     m_trustedDevice = settings.value(QStringLiteral("trusted/device")).toString();
+    const QString savedQuality = settings.value(QStringLiteral("screen/quality"), QStringLiteral("auto")).toString();
+    m_screenQuality = (savedQuality == QLatin1String("hd") || savedQuality == QLatin1String("low"))
+        ? savedQuality
+        : QStringLiteral("auto");
 
     connect(m_server, &QWebSocketServer::newConnection, this, &TowerServer::onNewConnection);
     connect(m_discoverySocket, &QUdpSocket::readyRead, this, &TowerServer::onDiscoveryDatagram);
@@ -537,9 +541,25 @@ void TowerServer::send(const QJsonObject &message)
     }
 }
 
-void TowerServer::startScreen() { send({{"type", "start_screen"}}); }
+void TowerServer::startScreen() { send({{"type", "start_screen"}, {"mode", m_screenQuality}}); }
 void TowerServer::stopScreen() { send({{"type", "stop_screen"}}); }
-void TowerServer::changeScreen() { send({{"type", "change_screen"}}); }
+void TowerServer::changeScreen() { send({{"type", "change_screen"}, {"mode", m_screenQuality}}); }
+
+void TowerServer::setScreenQuality(const QString &mode)
+{
+    const QString normalized = (mode == QLatin1String("hd") || mode == QLatin1String("low"))
+        ? mode
+        : QStringLiteral("auto");
+    if (normalized != m_screenQuality) {
+        m_screenQuality = normalized;
+        QSettings settings;
+        settings.setValue(QStringLiteral("screen/quality"), m_screenQuality);
+        emit screenQualityChanged();
+    }
+    if (m_activeSocket) {
+        send({{"type", "screen_quality"}, {"mode", m_screenQuality}});
+    }
+}
 
 void TowerServer::listDir(const QString &path) { send({{"type", "list_dir"}, {"path", path}}); }
 
