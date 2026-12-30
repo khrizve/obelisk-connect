@@ -34,6 +34,7 @@ int main(int argc, char *argv[])
 
     TowerServer towerServer;
     FileManagerController fileManager(&towerServer);
+    DesktopNotifier desktopNotifier;
 
     QQmlApplicationEngine engine;
 
@@ -48,6 +49,7 @@ int main(int argc, char *argv[])
 
     engine.rootContext()->setContextProperty(QStringLiteral("towerServer"), &towerServer);
     engine.rootContext()->setContextProperty(QStringLiteral("fileManager"), &fileManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("desktopNotifier"), &desktopNotifier);
 
     // loadFromModule() (Qt 6.5+) would be the tidier call here; loading the
     // qrc path directly keeps this buildable against the Qt 6.4 baseline
@@ -58,8 +60,7 @@ int main(int argc, char *argv[])
     if (engine.rootObjects().isEmpty())
         return -1;
 
-    // --- Desktop popups (port of desktop_notifier.dart) -------------------
-    DesktopNotifier desktopNotifier;
+    // --- Desktop popups (native DBus on Linux, tray on Win/macOS) ---------
     if (auto *rootWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))
         desktopNotifier.attachWindow(rootWindow);
 
@@ -70,13 +71,13 @@ int main(int argc, char *argv[])
                               return;
                           const QString displayName = !name.isEmpty() ? name
                                                        : (number.isEmpty() ? QStringLiteral("Unknown number") : number);
-                          desktopNotifier.notify(QStringLiteral("Incoming call"), displayName);
+                          desktopNotifier.notify(QStringLiteral("Incoming call"), displayName, true);
                       });
 
     QObject::connect(&towerServer, &TowerServer::notificationReceived, &desktopNotifier,
                       [&desktopNotifier](const QString &, const QString &app, const QString &title,
                                          const QString &text, qint64) {
-                          desktopNotifier.notify(app, !title.isEmpty() ? title : text);
+                          desktopNotifier.notify(app, !title.isEmpty() ? title : text, false);
                       });
 
     // Open the WebSocket server and start rotating the pairing sigil once

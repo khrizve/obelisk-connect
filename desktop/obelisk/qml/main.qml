@@ -508,4 +508,166 @@ ApplicationWindow {
             onClicked: navBtn.clicked()
         }
     }
+
+    // --- Missing notification backend popup -----------------------------
+    Popup {
+        id: notifBackendPopup
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(window.width - 64, 480)
+        padding: 24
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        background: Rectangle {
+            radius: 18
+            color: Theme.abyss
+            border.width: 1.2
+            border.color: Theme.panelBorder
+        }
+
+        Column {
+            width: parent.width
+            spacing: 14
+
+            Row {
+                spacing: 10
+                width: parent.width
+                Text {
+                    text: "\uD83D\uDD14"
+                    font.pixelSize: 20
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Text {
+                    text: desktopNotifier.missingBackendTitle
+                    color: Theme.goldBright
+                    font.family: Theme.bodyFont
+                    font.pixelSize: 16
+                    font.bold: true
+                    wrapMode: Text.WordWrap
+                    width: parent.width - 32
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+
+            Text {
+                width: parent.width
+                text: desktopNotifier.missingBackendMessage
+                color: Theme.textPrimary
+                font.family: Theme.bodyFont
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+            }
+
+            Rectangle {
+                visible: desktopNotifier.installCommand.length > 0
+                width: parent.width
+                height: cmdText.implicitHeight + 20
+                radius: 10
+                color: Theme.voidColor
+                border.width: 1
+                border.color: Theme.panelBorder
+
+                Text {
+                    id: cmdText
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    text: desktopNotifier.installCommand
+                    color: Theme.gold
+                    font.family: "monospace"
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
+
+            Text {
+                visible: desktopNotifier.installStatus.length > 0
+                width: parent.width
+                text: desktopNotifier.installStatus
+                color: desktopNotifier.installing ? Theme.goldBright : Theme.textMuted
+                font.family: Theme.bodyFont
+                font.pixelSize: 12
+                font.italic: true
+                wrapMode: Text.WordWrap
+            }
+
+            Row {
+                anchors.right: parent.right
+                spacing: 10
+
+                Button {
+                    text: "Dismiss"
+                    onClicked: notifBackendPopup.close()
+                    background: Rectangle {
+                        radius: 10
+                        color: "transparent"
+                        border.width: 1
+                        border.color: Theme.panelBorder
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: Theme.textMuted
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: 14; rightPadding: 14
+                    }
+                }
+
+                Button {
+                    text: "Re-check"
+                    onClicked: desktopNotifier.recheckBackend()
+                    background: Rectangle {
+                        radius: 10
+                        color: Theme.panelAlt
+                        border.width: 1
+                        border.color: Theme.panelBorder
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: Theme.textPrimary
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: 14; rightPadding: 14
+                    }
+                }
+
+                Button {
+                    visible: desktopNotifier.canAutoInstall
+                    enabled: !desktopNotifier.installing
+                    text: desktopNotifier.installing ? "Installing\u2026" : desktopNotifier.installActionLabel
+                    onClicked: desktopNotifier.installMissingBackend()
+                    background: Rectangle {
+                        radius: 10
+                        color: parent.enabled ? Theme.arcane : Theme.panel
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: "white"
+                        font.family: Theme.bodyFont
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: 16; rightPadding: 16
+                    }
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: desktopNotifier
+        function onBackendStateChanged() {
+            if (desktopNotifier.notificationBackendAvailable)
+                notifBackendPopup.close();
+        }
+    }
+
+    Component.onCompleted: {
+        if (!desktopNotifier.notificationBackendAvailable)
+            notifBackendPopup.open();
+    }
 }

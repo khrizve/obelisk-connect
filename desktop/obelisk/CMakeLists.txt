@@ -7,6 +7,9 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2 WebSockets Network)
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 QUIET COMPONENTS DBus)
+endif()
 
 # --- libqrencode -------------------------------------------------------
 # Obelisk's Flutter build used qr_flutter; Qt has no built-in QR
@@ -96,6 +99,11 @@ target_link_libraries(obelisk PRIVATE
     Qt6::Network
     ${QRENCODE_LIBRARIES}
 )
+
+if(TARGET Qt6::DBus)
+    target_link_libraries(obelisk PRIVATE Qt6::DBus)
+    target_compile_definitions(obelisk PRIVATE OBELISK_HAS_QT_DBUS=1)
+endif()
 
 set_target_properties(obelisk PROPERTIES
     WIN32_EXECUTABLE ON
