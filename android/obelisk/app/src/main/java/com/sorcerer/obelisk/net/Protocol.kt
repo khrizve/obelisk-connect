@@ -45,6 +45,9 @@ object Protocol {
     const val SCREEN_PENDING = "screen_pending"
     const val FRAME = "frame"
 
+    const val INPUT = "input"
+    const val INPUT_STATUS = "input_status"
+
     const val CALL = "call"
     const val NOTIFICATION = "notification"
     const val NOTIFICATION_REMOVED = "notification_removed"
@@ -83,6 +86,9 @@ object Protocol {
     }
 
     fun screenPending(): String = JSONObject().put("type", SCREEN_PENDING).toString()
+
+    fun inputStatus(available: Boolean): String =
+        JSONObject().put("type", INPUT_STATUS).put("available", available).toString()
 
     fun clipboard(text: String): String =
         JSONObject().put("type", CLIPBOARD).put("text", text).toString()

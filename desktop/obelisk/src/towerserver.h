@@ -48,6 +48,7 @@ class TowerServer : public QObject
     Q_PROPERTY(bool hasTrustedDevice READ hasTrustedDevice NOTIFY trustedDeviceChanged)
     Q_PROPERTY(QString screenQuality READ screenQuality WRITE setScreenQuality NOTIFY screenQualityChanged)
     Q_PROPERTY(bool h264Supported READ h264Supported CONSTANT)
+    Q_PROPERTY(bool remoteControlAvailable READ remoteControlAvailable NOTIFY remoteControlAvailableChanged)
 
 public:
     enum Status { Waiting, Connected, Disconnected };
@@ -71,6 +72,7 @@ public:
         return false;
 #endif
     }
+    bool remoteControlAvailable() const { return m_remoteControlAvailable; }
 
     static constexpr quint16 kPort = 53211;
     static constexpr quint16 kTcpPort = 53212;
@@ -89,6 +91,14 @@ public slots:
     void stopScreen();
     void changeScreen();
     void setScreenQuality(const QString &mode);
+
+    /// Remote control input injection (requires Android Accessibility Service enabled).
+    void sendInputTap(double x, double y, int durationMs = 45);
+    void sendInputSwipe(double x1, double y1, double x2, double y2, int durationMs = 200);
+    void sendInputScroll(double x, double y, double dx, double dy);
+    void sendInputNav(const QString &key);
+    void sendInputText(const QString &text);
+    void sendInputKey(const QString &key);
 
     /// File Manager chamber controls — see tower_server.dart's listDir/
     /// getFile/getThumbnail. Responses come back asynchronously via the
@@ -115,6 +125,7 @@ signals:
     void deviceNameChanged();
     void trustedDeviceChanged();
     void screenQualityChanged();
+    void remoteControlAvailableChanged();
     void screenApprovalPending();
     void clipboardReceived(const QString &text);
     void incomingPushProgress(const QString &name, qint64 received, qint64 total, int batchIndex, int batchTotal, double bytesPerSec);
@@ -223,6 +234,7 @@ private:
     QString m_trustedKey;
     QString m_trustedDevice;
     QString m_screenQuality = QStringLiteral("auto");
+    bool m_remoteControlAvailable = false;
     Status m_status = Waiting;
 
     /// Legacy WS chunked file transfer fallback, keyed by remote path.

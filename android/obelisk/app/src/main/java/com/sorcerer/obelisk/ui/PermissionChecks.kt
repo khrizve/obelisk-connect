@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.sorcerer.obelisk.input.ObeliskInputService
 
 object PermissionChecks {
 
@@ -45,6 +47,19 @@ object PermissionChecks {
                 context,
                 Manifest.permission.READ_EXTERNAL_STORAGE
             ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun isRemoteControlGranted(context: Context): Boolean {
+        if (ObeliskInputService.isRunning()) return true
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val target = "${context.packageName}/${ObeliskInputService::class.java.name}"
+        val shortTarget = "${context.packageName}/.input.ObeliskInputService"
+        return enabled.split(':').any {
+            it.equals(target, ignoreCase = true) || it.equals(shortTarget, ignoreCase = true)
         }
     }
 

@@ -405,6 +405,12 @@ void TowerServer::handleMessage(QWebSocket *socket, const QJsonObject &json)
 
     if (type == QLatin1String("screen_pending")) {
         emit screenApprovalPending();
+    } else if (type == QLatin1String("input_status")) {
+        const bool avail = json.value("available").toBool(false);
+        if (m_remoteControlAvailable != avail) {
+            m_remoteControlAvailable = avail;
+            emit remoteControlAvailableChanged();
+        }
     } else if (type == QLatin1String("clipboard")) {
         emit clipboardReceived(json.value("text").toString());
     } else if (type == QLatin1String("tcp_push_request")) {
@@ -524,6 +530,10 @@ void TowerServer::onSocketDisconnected()
         cancelAllTransfers();
         m_activeSocket = nullptr;
         m_transfers.clear();
+        if (m_remoteControlAvailable) {
+            m_remoteControlAvailable = false;
+            emit remoteControlAvailableChanged();
+        }
         if (!m_deviceName.isEmpty()) {
             m_deviceName.clear();
             emit deviceNameChanged();
@@ -664,8 +674,87 @@ void TowerServer::sever()
         m_deviceName.clear();
         emit deviceNameChanged();
     }
+    if (m_remoteControlAvailable) {
+        m_remoteControlAvailable = false;
+        emit remoteControlAvailableChanged();
+    }
     setStatus(Disconnected);
     startTokenRotation();
+}
+
+void TowerServer::sendInputTap(double x, double y, int durationMs)
+{
+    if (!m_activeSocket || !m_remoteControlAvailable)
+        return;
+    send({
+        {"type", "input"},
+        {"action", "tap"},
+        {"x", qBound(0.0, x, 1.0)},
+        {"y", qBound(0.0, y, 1.0)},
+        {"durationMs", qBound(30, durationMs, 2000)},
+    });
+}
+
+void TowerServer::sendInputSwipe(double x1, double y1, double x2, double y2, int durationMs)
+{
+    if (!m_activeSocket || !m_remoteControlAvailable)
+        return;
+    send({
+        {"type", "input"},
+        {"action", "swipe"},
+        {"x1", qBound(0.0, x1, 1.0)},
+        {"y1", qBound(0.0, y1, 1.0)},
+        {"x2", qBound(0.0, x2, 1.0)},
+        {"y2", qBound(0.0, y2, 1.0)},
+        {"durationMs", qBound(60, durationMs, 1500)},
+    });
+}
+
+void TowerServer::sendInputScroll(double x, double y, double dx, double dy)
+{
+    if (!m_activeSocket || !m_remoteControlAvailable)
+        return;
+    send({
+        {"type", "input"},
+        {"action", "scroll"},
+        {"x", qBound(0.0, x, 1.0)},
+        {"y", qBound(0.0, y, 1.0)},
+        {"dx", dx},
+        {"dy", dy},
+    });
+}
+
+void TowerServer::sendInputNav(const QString &key)
+{
+    if (!m_activeSocket || !m_remoteControlAvailable || key.isEmpty())
+        return;
+    send({
+        {"type", "input"},
+        {"action", "nav"},
+        {"key", key},
+    });
+}
+
+void TowerServer::sendInputText(const QString &text)
+{
+    if (!m_activeSocket || !m_remoteControlAvailable || text.isEmpty())
+        return;
+    send({
+        {"type", "input"},
+        {"action", "text"},
+        {"text", text},
+    });
+}
+
+void TowerServer::sendInputKey(const QString &key)
+{
+    if (!m_activeSocket || !m_remoteControlAvailable || key.isEmpty())
+        return;
+    send({
+        {"type", "input"},
+        {"action", "key"},
+        {"key", key},
+    });
 }
 
 void TowerServer::sendClipboard(const QString &text)

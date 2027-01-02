@@ -52,6 +52,10 @@ class RitesFragment : Fragment() {
             }
         }
 
+        binding.controlRow.setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
         binding.vesselDeviceValue.text = Build.MODEL
         val versionName = runCatching {
             val ctx = requireContext()
@@ -85,6 +89,7 @@ class RitesFragment : Fragment() {
         setRowStatus(binding.permStatusIcon, PermissionChecks.allCorePermissionsGranted(ctx))
         setRowStatus(binding.notifStatusIcon, PermissionChecks.isNotificationAccessGranted(ctx))
         setRowStatus(binding.fileStatusIcon, PermissionChecks.isAllFilesAccessGranted(ctx))
+        setRowStatus(binding.controlStatusIcon, PermissionChecks.isRemoteControlGranted(ctx))
         (activity as? MainActivity)?.refreshNavBadges()
     }
 

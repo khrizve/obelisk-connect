@@ -58,6 +58,9 @@
     <string name="rite_notif_desc">Allows reading notifications to relay to your PC.</string>
     <string name="rite_files_title">Enable All-Files Access</string>
     <string name="rite_files_desc">Lets the desktop File Manager browse device storage.</string>
+    <string name="rite_control_title">Enable Remote Control (Optional)</string>
+    <string name="rite_control_desc">Lets your PC click, swipe, scroll, and type during screen mirroring.</string>
+    <string name="accessibility_service_desc">Allows Obelisk on your paired PC to tap, swipe, scroll, type, and press navigation buttons while you mirror your screen.</string>
     <string name="vessel_header">VESSEL INFO</string>
     <string name="vessel_bridge_value">Local Wi-Fi · Zero Cloud</string>
 </resources>

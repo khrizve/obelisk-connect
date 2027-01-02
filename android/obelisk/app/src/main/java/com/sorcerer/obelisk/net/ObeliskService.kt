@@ -22,6 +22,7 @@ import com.sorcerer.obelisk.R
 import com.sorcerer.obelisk.capture.ScreenCaptureManager
 import com.sorcerer.obelisk.capture.ScreenConsentActivity
 import com.sorcerer.obelisk.files.FileManagerHandler
+import com.sorcerer.obelisk.input.ObeliskInputService
 import com.sorcerer.obelisk.ui.MainActivity
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -234,6 +235,7 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
         ObeliskState.setConnectedSince(System.currentTimeMillis())
         ObeliskState.setStatus(LinkStatus.CONNECTED)
         ObeliskState.setError(null)
+        ObeliskSocket.send(Protocol.inputStatus(ObeliskInputService.isRunning()))
         mainHandler.post {
             if (!stopped) {
                 updateNotification("Bound to the Obelisk")
@@ -300,6 +302,11 @@ class ObeliskService : Service(), ObeliskSocket.Listener {
             Protocol.SCREEN_QUALITY -> {
                 val mode = json.optString("mode")
                 if (mode.isNotBlank()) screenCapture.setQualityMode(mode)
+            }
+            Protocol.INPUT -> {
+                if (!ObeliskInputService.dispatch(json)) {
+                    ObeliskSocket.send(Protocol.inputStatus(false))
+                }
             }
             Protocol.LIST_DIR -> {
                 val path = json.optString("path", "").ifBlank { FileManagerHandler.defaultRoot() }
